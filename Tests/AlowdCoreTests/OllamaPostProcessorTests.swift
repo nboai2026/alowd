@@ -303,6 +303,16 @@ struct OllamaResidencyTests {
         #expect(json["model"] as? String == "m")
     }
 
+    @Test func preloadAndRewriteAskForTheSameFixedContext() throws {
+        // Ollama reloads a model whenever a request asks for a different
+        // num_ctx. Left unset, it picks 262144 here while the-plus-app asks for
+        // 8192, and every switch between the two reloaded 23 GB mid-dictation.
+        let rewrite = try #require(try encoded(OllamaGenerateRequest(model: "m", prompt: "p", stream: false, keep_alive: "30m"))["options"] as? [String: Any])
+        let warmUp = try #require(try encoded(OllamaPreloadRequest(model: "m", keep_alive: "30m"))["options"] as? [String: Any])
+        #expect(rewrite["num_ctx"] as? Int == 8192, "Must match the other local client sharing qwen3.6:35b")
+        #expect(warmUp["num_ctx"] as? Int == rewrite["num_ctx"] as? Int, "A warm-up at another size is reloaded by the first rewrite")
+    }
+
     @Test func preloadIsOptionalForClientsThatCannotWarm() async throws {
         // The default implementation exists so fakes and non-HTTP clients are
         // not forced to implement warming; it must be a silent no-op.

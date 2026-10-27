@@ -339,6 +339,10 @@ struct OllamaPreloadRequest: Codable {
     var model: String
     var prompt = ""
     var keep_alive: String
+    /// The same options a rewrite sends, so the model is loaded at the context
+    /// size rewrites ask for; a warm-up at any other size is reloaded by the
+    /// first rewrite. See `OllamaOptions.num_ctx`.
+    var options = OllamaOptions()
 }
 
 struct OllamaGenerateRequest: Codable {
@@ -365,6 +369,15 @@ struct OllamaOptions: Codable {
     /// (worst 66.7%) at the defaults, 98.5% (worst 94.1%) with these.
     var temperature = 0.0
     var presence_penalty = 0.0
+    /// Pinned rather than left to Ollama, which sizes the context from free
+    /// memory (262144 on a 64 GB Mac). Ollama keeps one loaded copy of a model
+    /// per context size, so when another local client asks for the same model
+    /// with a different `num_ctx`, every switch between the two reloads all
+    /// 23 GB (3–9s): 82 reloads over 2026-10-20..22 against the-plus-app,
+    /// which asks for 8192, and up to 34s waits after stop. Matching it lets
+    /// both share one copy. The longest dictation so far plus the instructions
+    /// and `num_predict` come to under 3k tokens, so 8192 is ample.
+    var num_ctx = 8192
 }
 
 private struct OllamaGenerateResponse: Codable {
