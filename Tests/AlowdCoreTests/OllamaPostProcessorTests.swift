@@ -3,6 +3,28 @@ import Testing
 @testable import AlowdCore
 
 struct OllamaPostProcessorTests {
+    @Test func everyRewriteModeResolvesRepairsWithoutDroppingMeaningfulUncertainty() async throws {
+        for mode in [WritingMode.myVoiceCasual, .myVoicePro, .prompt] {
+            let client = FakeOllamaHTTPClient(responseText: "Send it to Pierre.", shouldFail: false)
+            let processor = OllamaPostProcessor(config: .default, client: client, fallback: RuleBasedPostProcessor())
+            _ = try await processor.process(PostProcessingInput(rawText: "Send it to Paul, sorry, to Pierre.", mode: mode, dictionary: [], snippets: []))
+            let prompt = try #require(client.prompts.first)
+            #expect(prompt.contains("self-corrections"))
+            #expect(prompt.contains("superseded words or values"))
+            #expect(prompt.contains("Abandoned indecision before a final restatement is not another point"))
+            #expect(prompt.contains("keep the last uncertain fragment without completing"))
+            #expect(prompt.contains("keep every other point"))
+            #expect(prompt.contains("Never turn uncertainty into certainty"))
+            #expect(prompt.contains("when ambiguous, keep it"))
+            #expect(prompt.contains("Do not infer a self-correction from a negation alone"))
+            #expect(prompt.contains("including the negation and both values"))
+            #expect(prompt.contains("Remove fillers in every rewrite mode"))
+            let instruction = try #require(prompt.range(of: "Resolve the speaker's own"))
+            let transcript = try #require(prompt.range(of: "<<<BEGIN_TRANSCRIPT>>>"))
+            #expect(instruction.upperBound < transcript.lowerBound)
+        }
+    }
+
     @Test func rawModeBypassesOllama() async throws {
         let client = FakeOllamaHTTPClient(responseText: "rewritten", shouldFail: false)
         let processor = OllamaPostProcessor(config: .default, client: client, fallback: RuleBasedPostProcessor())

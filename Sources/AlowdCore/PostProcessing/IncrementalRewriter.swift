@@ -2,10 +2,9 @@ import Foundation
 
 /// Splits a transcript into the pieces the rewrite model sees one at a time.
 ///
-/// The split is prefix-stable: every chunk except the last ends a sentence and
-/// is followed by another, so appending more speech can never change it. That
-/// is what makes it safe to rewrite chunks while the user is still talking and
-/// reuse the results once they stop.
+/// Ordinary sentence boundaries stay stable. A later self-correction can join
+/// its predecessor again, so the model sees both values and decides what was
+/// superseded. IncrementalRewriter invalidates the old memo in that case.
 public enum RewriteChunker {
     /// Sentences shorter than this are merged into the next one, so "Okay."
     /// never reaches the model on its own. Handed a bare interjection, a chat
@@ -20,6 +19,11 @@ public enum RewriteChunker {
         var chunks: [String] = []
         var current = ""
         for sentence in sentences(text) {
+            if current.isEmpty, let previous = chunks.last,
+               linksCorrection(previous: previous, next: sentence),
+               previous.count + 1 + sentence.count <= OllamaPostProcessor.maximumRewriteLength {
+                current = chunks.removeLast()
+            }
             current = current.isEmpty ? sentence : current + " " + sentence
             if current.count >= minimumChunkLength, sentence.last.map({ ".!?…,;".contains($0) }) ?? false {
                 chunks.append(current)
@@ -32,16 +36,34 @@ public enum RewriteChunker {
         return chunks
     }
 
-    /// The chunks of `text` that no further speech can change.
+    /// Complete chunks available for prefetch. A subsequent correction may
+    /// supersede one; consumers must invalidate chunks missing from an update.
     public static func closedChunks(_ text: String) -> [String] {
         Array(chunks(text).dropLast())
     }
 
+    /// This only supplies context; it never deletes words. In particular,
+    /// "actually" can introduce a new point or correct someone else, so the
+    /// model still has to apply the conservative uncertainty rule.
+    /// In ten synthetic runs per mode, prompt-only cleanup kept Thursday when
+    /// the correction to Wednesday arrived in the next chunk. The repair must
+    /// see the original sentence, even if that sentence was already rewritten.
+    static func linksCorrection(previous: String, next: String) -> Bool {
+        let next = next.lowercased()
+        let explicit = #"^(no\b|sorry\b|actually\b|wait\b|i mean\b|i meant\b|make that\b|on second thought\b|correction\b|it['’]s actually\b|it is actually\b)"#
+        if next.range(of: explicit, options: .regularExpression) != nil { return true }
+        // A vacillation can finish without another explicit repair marker:
+        // "... no, maybe yes. Maybe we should agree."
+        let repair = #"\b(no,|sorry\b|i mean\b|i meant\b|wait,|actually\b)"#
+        let restatement = #"^(maybe\b|i think\b|it['’]s\b|it is\b|we should\b|let['’]s\b)"#
+        return previous.lowercased().range(of: repair, options: .regularExpression) != nil
+            && next.range(of: restatement, options: .regularExpression) != nil
+    }
+
     /// Words up to and including one ending in terminal punctuation. Whisper
     /// punctuates its output, so this is where the speaker's sentences end.
-    /// Past `maximumChunkLength` a comma or semicolon ends one too. Each
-    /// decision depends only on the words before it, which is what keeps the
-    /// split prefix-stable.
+    /// Past `maximumChunkLength` a comma or semicolon ends one too. Sentence
+    /// detection stays prefix-stable; correction linking happens above it.
     static func sentences(_ text: String) -> [String] {
         var sentences: [String] = []
         var current = ""
@@ -78,10 +100,6 @@ public actor IncrementalRewriter {
     private let snippets: [Snippet]
     private let language: String?
     private var rewrites: [String: Task<String, Error>] = [:]
-    /// Chunks requested on a guess (the unfinished last chunk, rewritten when
-    /// the speaker paused). A later prefetch that no longer contains one
-    /// cancels it, so a guess never holds up the queue once it is wrong.
-    private var speculative: Set<String> = []
     private var queueTail: Task<Void, Never>?
     /// Set once the final rewrite starts. From then on a prefetch still in
     /// flight from recording must not cancel anything: the final rewrite may
@@ -104,26 +122,27 @@ public actor IncrementalRewriter {
 
     /// Starts rewriting whichever of `chunks` has not been started yet.
     ///
-    /// - Parameter speculative: the last chunk is a guess that may still grow;
-    ///   it is dropped as soon as a later prefetch disagrees.
-    public func prefetch(_ chunks: [String], speculative isSpeculative: Bool = false) {
-        guard !isFinishing else { return }
+    /// Every update supplies the complete wanted set. The speculative flag
+    /// remains source-compatible with callers, but closed chunks can now also
+    /// reopen, so both kinds of stale request must be invalidated identically.
+    public func prefetch(_ chunks: [String], speculative _: Bool = false) {
+        guard !isFinishing, mode != .raw else { return }
         let wanted = Set(chunks)
-        for chunk in speculative where !wanted.contains(chunk) {
+        // A correction can reopen even a non-speculative chunk. Cancel its
+        // stale request immediately rather than leave it ahead of the repair
+        // in Ollama's serial queue until stop.
+        for chunk in rewrites.keys where !wanted.contains(chunk) {
             rewrites.removeValue(forKey: chunk)?.cancel()
-            speculative.remove(chunk)
         }
         for chunk in chunks where rewrites[chunk] == nil {
             enqueue(chunk)
-        }
-        if isSpeculative, let last = chunks.last {
-            speculative.insert(last)
         }
     }
 
     /// The rewrite of the whole `text`: reuses every chunk already rewritten
     /// or in progress and requests only the rest.
     public func rewrite(_ text: String) async throws -> String {
+        guard mode != .raw else { return text }
         let chunks = RewriteChunker.chunks(text)
         // Speculation on text that did not survive (the speaker paused, then
         // carried on) must not hold up the chunks that are actually needed.
@@ -132,7 +151,6 @@ public actor IncrementalRewriter {
             task.cancel()
             rewrites[chunk] = nil
         }
-        speculative.removeAll()
         prefetch(chunks)
         isFinishing = true
         var parts: [String] = []

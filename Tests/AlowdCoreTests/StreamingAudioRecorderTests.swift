@@ -1,6 +1,24 @@
 import Foundation
 import Testing
+#if os(macOS)
+import AudioToolbox
+#endif
 @testable import AlowdCore
+
+var captureComponentAvailable: Bool {
+    #if os(macOS)
+    var description = AudioComponentDescription(
+        componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+        componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
+    )
+    // In a restricted runner, discovery can return no HAL component at all.
+    // AVAudioEngine.inputNode then raises an uncatchable ObjC exception before
+    // these tests can use their existing failedToStart fallback.
+    return AudioComponentFindNext(nil, &description) != nil
+    #else
+    return true
+    #endif
+}
 
 /// StreamingAudioRecorder must honor the exact TemporaryAudioRecorder
 /// contract AudioRecorder established (same errors, same handover rules),
@@ -20,7 +38,7 @@ struct StreamingAudioRecorderTests {
         #expect(!recorder.isRecording)
     }
 
-    @Test func recordingLifecycleMatchesAudioRecorderContract() throws {
+    @Test(.enabled(if: captureComponentAvailable)) func recordingLifecycleMatchesAudioRecorderContract() throws {
         let recorder = StreamingAudioRecorder()
         defer { try? recorder.discardTemporaryRecording() }
 
@@ -51,7 +69,7 @@ struct StreamingAudioRecorderTests {
         #expect(FileManager.default.fileExists(atPath: finished.path), "Discard after finish must not delete the handed-over recording")
     }
 
-    @Test func discardDeletesInProgressTemporaryAudio() throws {
+    @Test(.enabled(if: captureComponentAvailable)) func discardDeletesInProgressTemporaryAudio() throws {
         let recorder = StreamingAudioRecorder()
         let audioFile: URL
         do {

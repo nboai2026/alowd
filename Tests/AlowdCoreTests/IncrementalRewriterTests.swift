@@ -17,9 +17,9 @@ struct RewriteChunkerTests {
         #expect(chunks == ["Okay. Yeah. So the deploy went out on Tuesday and nobody noticed anything wrong."])
     }
 
-    @Test func closedChunksNeverChangeAsMoreSpeechArrives() {
-        // The whole incremental rewrite rests on this: a chunk rewritten while
-        // the user was talking must be exactly a chunk of the final text.
+    @Test func ordinaryClosedChunksStayStableAsMoreSpeechArrives() {
+        // Ordinary speech still reuses its chunks. Only a subsequent correction
+        // may reopen a chunk, covered by the invalidation tests below.
         let final = "Um so the first thing I wanted to say is that the build is green again. "
             + "The second thing is that we should ship on Thursday. Right. "
             + "And then the last thing is the docs, which still mention the old flag, and that needs a fix. "
@@ -44,6 +44,34 @@ struct RewriteChunkerTests {
 
     @Test func emptyTextHasNoChunks() {
         #expect(RewriteChunker.chunks("   ").isEmpty)
+    }
+
+    @Test func correctionsSeeTheSupersededSentence() {
+        let first = "The meeting with the design team should be on Thursday at three."
+        for repair in ["Actually, Wednesday at seven.", "Sorry, Wednesday at seven.",
+                       "No, I mean Wednesday at seven.", "Wait, Wednesday at seven.",
+                       "Make that Wednesday at seven.", "It's actually Wednesday at seven."] {
+            #expect(RewriteChunker.chunks("\(first) \(repair)") == ["\(first) \(repair)"])
+        }
+    }
+
+    @Test func vacillationAndItsFinalHedgeStayTogether() {
+        let text = "Sometimes I repeat myself while deciding what to do, and I would say maybe, no, I don't think, no, maybe yes. Maybe we should agree."
+        #expect(RewriteChunker.chunks(text) == [text])
+    }
+
+    @Test func aCorrectionChainNeverMergesPastTheRewriteGuard() {
+        let text = String(repeating: "Actually, the meeting with the design team is on Wednesday at seven. ", count: 80)
+        let chunks = RewriteChunker.chunks(text)
+        #expect(chunks.count > 1)
+        #expect(chunks.allSatisfy { $0.count <= OllamaPostProcessor.maximumRewriteLength })
+    }
+
+    @Test func uncertaintyAndNegationAreNeverDeletedByTheChunker() {
+        for text in ["I don't know if we can record a video, but maybe audio first.",
+                     "I don't know how difficult it is.", "It's not Thursday, it's Wednesday."] {
+            #expect(RewriteChunker.chunks(text).joined(separator: " ") == text)
+        }
     }
 }
 
@@ -138,6 +166,42 @@ struct IncrementalRewriterTests {
         _ = try await rewriter.rewrite(first)
         #expect(processor.modes == [.myVoicePro])
         #expect(processor.languages == ["fr"])
+    }
+
+    @Test func correctionInvalidatesAPreviouslyClosedMemo() async throws {
+        let previous = "The meeting with the design team should be on Thursday at three."
+        let corrected = previous + " Actually, make that Wednesday at seven."
+        let processor = RecordingProcessor()
+        let rewriter = makeRewriter(processor)
+        await rewriter.prefetch([previous])
+        try await Task.sleep(for: .milliseconds(20))
+        let result = try await rewriter.rewrite(corrected)
+        #expect(result == "[\(corrected)]", "The old value must not survive as a separate memo")
+        #expect(processor.inputs == [previous, corrected])
+    }
+
+    @Test func aReopenedNonSpeculativeChunkIsCancelledDuringRecording() async throws {
+        let previous = "The meeting with the design team should be on Thursday at three."
+        let corrected = previous + " Actually, make that Wednesday at seven."
+        let following = "Please send the final agenda to Pierre before the end of the day."
+        let processor = RecordingProcessor(delay: 0.15)
+        let rewriter = makeRewriter(processor)
+        await rewriter.prefetch([previous])
+        try await Task.sleep(for: .milliseconds(20))
+        await rewriter.prefetch(RewriteChunker.closedChunks("\(corrected) \(following)"))
+        let result = try await rewriter.rewrite("\(corrected) \(following)")
+        #expect(!processor.completed.contains(previous))
+        #expect(result == "[\(corrected)] [\(following)]")
+        #expect(processor.maximumConcurrency == 1)
+    }
+
+    @Test func rawModeKeepsExactWhitespaceAndNeverPrefetches() async throws {
+        let processor = RecordingProcessor()
+        let rewriter = IncrementalRewriter(processor: processor, mode: .raw, dictionary: [], snippets: [], language: nil)
+        let text = "Send it to Paul.  Sorry, to Pierre.\n"
+        await rewriter.prefetch([text])
+        #expect(try await rewriter.rewrite(text) == text)
+        #expect(processor.inputs.isEmpty)
     }
 }
 

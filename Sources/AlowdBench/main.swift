@@ -14,7 +14,16 @@ import AlowdCore
 //   ALOWD_BENCH_E2E=1                 replay each file in real time through
 //                                     streaming + incremental rewrite and time
 //                                     stop -> final text, against today's path
+//   ALOWD_BENCH_RUNS=10                repeat each E2E case (default 1)
+//   ALOWD_BENCH_PAUSE=0.7              choose one stop delay (default 0 and 0.7)
+//   ALOWD_BENCH_JSON=1                 emit raw/final transcript JSON for scoring
+//   ALOWD_BENCH_SYNTHETIC=1            omit the user's dictionary during eval
 let env = ProcessInfo.processInfo.environment
+// Rewrite-only quality runs do not load WhisperKit or read the user's profile.
+if let cases = env["ALOWD_BENCH_REWRITE_CASES"] {
+    try await evaluateRewrites(casesPath: cases)
+    exit(0)
+}
 let settings = try ProfileStore().loadSettings()
 let modelRoot = AlowdPaths.whisperKitModelRoot(profileRoot: settings.profileDirectory)
 //   ALOWD_BENCH_DOWNLOAD=<whisperkit name>  install a snapshot into Alowd's model root
@@ -139,68 +148,82 @@ func endToEnd(paths: [String]) async throws {
         client: URLSessionOllamaHTTPClient(),
         fallback: RuleBasedPostProcessor()
     )
-    let dictionary = (try? ProfileStore().loadDictionary()) ?? []
-    let mode = settings.defaultMode
+    let dictionary: [DictionaryTerm] = env["ALOWD_BENCH_SYNTHETIC"] == "1"
+        ? [] : (try? ProfileStore().loadDictionary()) ?? []
+    let mode = env["ALOWD_BENCH_MODE"].flatMap(WritingMode.init(rawValue:)) ?? settings.defaultMode
     // Warm both engines so neither pays a first-use cost inside a measurement.
     _ = try await engine.transcribeSegments([Float](repeating: 0, count: 16_000), languageHint: nil, shouldContinue: { true })
     _ = try await ollama.process(PostProcessingInput(rawText: "Warming up.", mode: mode, dictionary: dictionary, snippets: []))
 
-    for path in paths {
-        let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: path)
-        let name = URL(fileURLWithPath: path).lastPathComponent
-        print("\n\(name)  \(f(Double(samples.count) / 16_000))s audio  (mode \(mode.rawValue), \(URL(fileURLWithPath: folder.path).lastPathComponent), \(rewriteModel))")
+    let runs = Int(env["ALOWD_BENCH_RUNS"] ?? "1") ?? 1
+    let pauses = env["ALOWD_BENCH_PAUSE"].flatMap(Double.init).map { [$0] } ?? [0.0, 0.7]
+    for run in 1...max(1, runs) {
+        for path in paths {
+            let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: path)
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            print("\n\(name)  \(f(Double(samples.count) / 16_000))s audio  (mode \(mode.rawValue), \(URL(fileURLWithPath: folder.path).lastPathComponent), \(rewriteModel))")
 
-        // Today: decode the whole file after stop, then rewrite the whole text.
-        let baselineStart = Date()
-        let batch = try await engine.transcribe(audioFile: URL(fileURLWithPath: path))
-        let baselineDecoded = Date()
-        _ = try await ollama.process(PostProcessingInput(rawText: batch.text, mode: mode, dictionary: dictionary, snippets: [], language: batch.language))
-        let baselineDone = Date()
-        print("  before: \(f(baselineDone.timeIntervalSince(baselineStart)))s after stop  (decode \(f(baselineDecoded.timeIntervalSince(baselineStart)))s + rewrite \(f(baselineDone.timeIntervalSince(baselineDecoded)))s)")
+            // Today: decode the whole file after stop, then rewrite the whole text.
+            let baselineStart = Date()
+            let batch = try await engine.transcribe(audioFile: URL(fileURLWithPath: path))
+            let baselineDecoded = Date()
+            _ = try await ollama.process(PostProcessingInput(rawText: batch.text, mode: mode, dictionary: dictionary, snippets: [], language: batch.language))
+            let baselineDone = Date()
+            print("  before: \(f(baselineDone.timeIntervalSince(baselineStart)))s after stop  (decode \(f(baselineDecoded.timeIntervalSince(baselineStart)))s + rewrite \(f(baselineDone.timeIntervalSince(baselineDecoded)))s)")
 
-        for pause in [0.0, 0.7] {
-            let source = ReplaySource()
-            let tracedEngine = TracingEngine(inner: engine, trace: env["ALOWD_BENCH_TRACE"] != nil)
-            let controller = LiveTranscriptionController(source: source, engineProvider: { tracedEngine })
-            let traced = TracingProcessor(inner: ollama)
-            let rewriter = IncrementalRewriter(processor: traced, mode: mode, dictionary: dictionary, snippets: [], language: settings.language)
-            var latest: StreamingTranscriptUpdate?
-            controller.start(onPartial: { _ in }, onUpdate: { update in
-                latest = update
-                let chunks = update.endsInSilence
-                    ? RewriteChunker.chunks(update.text)
-                    : RewriteChunker.closedChunks(update.confirmedText)
-                Task { await rewriter.prefetch(chunks, speculative: update.endsInSilence) }
-            })
-            // Real time, in the 100 ms buffers a microphone delivers.
-            let audio = samples + [Float](repeating: 0, count: Int(pause * 16_000))
-            let clock = ContinuousClock()
-            let began = clock.now
-            var offset = 0
-            while offset < audio.count {
-                let end = min(audio.count, offset + 1_600)
-                source.push(Array(audio[offset..<end]))
-                offset = end
-                try await clock.sleep(until: began + .milliseconds(offset / 16))
-            }
+            for pause in pauses {
+                let source = ReplaySource()
+                let tracedEngine = TracingEngine(inner: engine, trace: env["ALOWD_BENCH_TRACE"] != nil)
+                let controller = LiveTranscriptionController(source: source, engineProvider: { tracedEngine })
+                let traced = TracingProcessor(inner: ollama)
+                let rewriter = IncrementalRewriter(processor: traced, mode: mode, dictionary: dictionary, snippets: [], language: settings.language)
+                var latest: StreamingTranscriptUpdate?
+                controller.start(onPartial: { _ in }, onUpdate: { update in
+                    latest = update
+                    let chunks = update.endsInSilence
+                        ? RewriteChunker.chunks(update.text)
+                        : RewriteChunker.closedChunks(update.confirmedText)
+                    Task { await rewriter.prefetch(chunks, speculative: update.endsInSilence) }
+                })
+                // Real time, in the 100 ms buffers a microphone delivers.
+                let audio = samples + [Float](repeating: 0, count: Int(pause * 16_000))
+                let clock = ContinuousClock()
+                let began = clock.now
+                var offset = 0
+                while offset < audio.count {
+                    let end = min(audio.count, offset + 1_600)
+                    source.push(Array(audio[offset..<end]))
+                    offset = end
+                    try await clock.sleep(until: began + .milliseconds(offset / 16))
+                }
 
-            let stop = Date()
-            traced.mark(stop)
-            if let latest {
-                let atStop = latest.endsInSilence ? RewriteChunker.chunks(latest.text) : RewriteChunker.closedChunks(latest.text)
-                Task { await rewriter.prefetch(atStop, speculative: latest.endsInSilence) }
+                let stop = Date()
+                traced.mark(stop)
+                if let latest {
+                    let atStop = latest.endsInSilence ? RewriteChunker.chunks(latest.text) : RewriteChunker.closedChunks(latest.text)
+                    Task { await rewriter.prefetch(atStop, speculative: latest.endsInSilence) }
+                }
+                guard let streamed = await controller.finish() else {
+                    print("  after (pause \(pause)s): streaming returned nothing — would fall back")
+                    continue
+                }
+                let transcribed = Date()
+                let final = try await rewriter.rewrite(streamed.text)
+                let done = Date()
+                controller.stop()
+                if env["ALOWD_BENCH_JSON"] == "1" {
+                    try emitEvaluation([
+                        "kind": "e2e", "case": name, "run": run, "mode": mode.rawValue,
+                        "pause": pause, "audio_seconds": Double(samples.count) / 16_000,
+                        "stop_seconds": done.timeIntervalSince(stop),
+                        "raw": streamed.text, "output": final,
+                        "variant": env["ALOWD_BENCH_VARIANT"] ?? "candidate"
+                    ])
+                }
+                print("  after  (stop \(pause == 0 ? "on the last word" : "\(pause)s after it")): \(f(done.timeIntervalSince(stop)))s after stop  (tail \(f(transcribed.timeIntervalSince(stop)))s + rewrite \(f(done.timeIntervalSince(transcribed)))s)  WER vs batch \(String(format: "%.1f", wordErrorRate(reference: batch.text, hypothesis: streamed.text) * 100))%")
+                if env["ALOWD_BENCH_TRACE"] != nil { traced.report() }
+                if pause > 0, env["ALOWD_BENCH_SHOW"] != nil { print("    \(final.prefix(300))") }
             }
-            guard let streamed = await controller.finish() else {
-                print("  after (pause \(pause)s): streaming returned nothing — would fall back")
-                continue
-            }
-            let transcribed = Date()
-            let final = try await rewriter.rewrite(streamed.text)
-            let done = Date()
-            controller.stop()
-            print("  after  (stop \(pause == 0 ? "on the last word" : "\(pause)s after it")): \(f(done.timeIntervalSince(stop)))s after stop  (tail \(f(transcribed.timeIntervalSince(stop)))s + rewrite \(f(done.timeIntervalSince(transcribed)))s)  WER vs batch \(String(format: "%.1f", wordErrorRate(reference: batch.text, hypothesis: streamed.text) * 100))%")
-            if env["ALOWD_BENCH_TRACE"] != nil { traced.report() }
-            if pause > 0, env["ALOWD_BENCH_SHOW"] != nil { print("    \(final.prefix(300))") }
         }
     }
 }
