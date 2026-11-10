@@ -15,6 +15,14 @@ enum CorrectionCues {
         matches(text, pattern: "\\b(\(repair)|\(french))")
     }
 
+    /// The words before the first repair cue, which the repair cannot have
+    /// superseded: "So when I repeat myself I would say maybe, no, …" keeps
+    /// its opening clause even though the vacillation after it may go.
+    static func textBeforeRepair(_ text: String) -> String? {
+        text.range(of: "\\b(\(repair)|\(french))", options: [.regularExpression, .caseInsensitive])
+            .map { String(text[..<$0.lowerBound]) }
+    }
+
     private static func matches(_ text: String, pattern: String) -> Bool {
         text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }

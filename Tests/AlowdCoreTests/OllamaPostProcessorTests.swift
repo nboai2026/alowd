@@ -10,14 +10,16 @@ struct OllamaPostProcessorTests {
             _ = try await processor.process(PostProcessingInput(rawText: "Send it to Paul, sorry, to Pierre.", mode: mode, dictionary: [], snippets: []))
             let prompt = try #require(client.prompts.first)
             #expect(prompt.contains("self-corrections"))
-            #expect(prompt.contains("not the surrounding explanation"))
-            #expect(prompt.contains("Keep every other point, detail and quantity"))
-            #expect(prompt.contains("meaning-changing hedges"))
-            #expect(prompt.contains("never complete an unfinished thought"))
-            #expect(prompt.contains("Negation alone is not a self-correction"))
-            #expect(prompt.contains("including both values"))
+            #expect(prompt.contains("superseded words or values"))
+            #expect(prompt.contains("Abandoned indecision before a final restatement is not another point"))
+            #expect(prompt.contains("keep the last uncertain fragment without completing"))
+            #expect(prompt.contains("keep every other point"))
+            #expect(prompt.contains("Never turn uncertainty into certainty"))
+            #expect(prompt.contains("when ambiguous, keep it"))
+            #expect(prompt.contains("Do not infer a self-correction from a negation alone"))
+            #expect(prompt.contains("including the negation and both values"))
             #expect(prompt.contains("Remove fillers in every rewrite mode"))
-            let instruction = try #require(prompt.range(of: "Resolve self-corrections"))
+            let instruction = try #require(prompt.range(of: "Resolve the speaker's own"))
             let transcript = try #require(prompt.range(of: "<<<BEGIN_TRANSCRIPT>>>"))
             #expect(instruction.upperBound < transcript.lowerBound)
         }
@@ -416,6 +418,20 @@ struct OllamaSentenceRetentionTests {
         #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(rest)"))
         #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(explanation). \(rest)"))
         #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: "Perhaps yes, perhaps not, perhaps yes.", into: ""))
+    }
+
+    @Test func clauseBeforeARepairCueInTheSameSentenceIsProtected() {
+        let intro = "The recorder stores observations from our weekly bird survey."
+        let explanation = "Sometimes while testing the microphone I hesitate about a choice"
+        let rest = "We should postpone the interview."
+        let raw = "\(intro) \(explanation), perhaps yes, no, perhaps not. \(rest)"
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(rest)"))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(explanation), perhaps not. \(rest)"))
+        // A short value before the cue is what the repair replaces.
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: "Let's meet Thursday, no, Wednesday at seven.", into: "Let's meet Wednesday at seven."))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(
+            from: "Maybe on the twentieth at noon with everyone, ah, no, the seventeenth.",
+            into: "Maybe on the seventeenth."))
     }
 
     @Test func legitimateRepairsAndFillerFragmentsAreNotProtected() {
