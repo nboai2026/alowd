@@ -15,13 +15,18 @@ public enum RewriteChunker {
     /// takes several seconds to rewrite after stop.
     public static let maximumChunkLength = 240
 
+    /// Round-1 chains raised long-clip rewrite-after-stop from 0.98 s to
+    /// 3.07 s. Allow one ordinary 240-character chunk plus a 120-character
+    /// repair, rather than letting repairs grow to the 2,400-character guard.
+    public static let maximumLinkedChunkLength = 360
+
     public static func chunks(_ text: String) -> [String] {
         var chunks: [String] = []
         var current = ""
         for sentence in sentences(text) {
             if current.isEmpty, let previous = chunks.last,
                linksCorrection(previous: previous, next: sentence),
-               previous.count + 1 + sentence.count <= OllamaPostProcessor.maximumRewriteLength {
+               previous.count + 1 + sentence.count <= maximumLinkedChunkLength {
                 current = chunks.removeLast()
             }
             current = current.isEmpty ? sentence : current + " " + sentence
@@ -49,28 +54,26 @@ public enum RewriteChunker {
     /// the correction to Wednesday arrived in the next chunk. The repair must
     /// see the original sentence, even if that sentence was already rewritten.
     static func linksCorrection(previous: String, next: String) -> Bool {
-        let next = next.lowercased()
-        let explicit = #"^(no\b|sorry\b|actually\b|wait\b|i mean\b|i meant\b|make that\b|on second thought\b|correction\b|it['’]s actually\b|it is actually\b)"#
-        if next.range(of: explicit, options: .regularExpression) != nil { return true }
-        // A vacillation can finish without another explicit repair marker:
-        // "... no, maybe yes. Maybe we should agree."
-        let repair = #"\b(no,|sorry\b|i mean\b|i meant\b|wait,|actually\b)"#
-        let restatement = #"^(maybe\b|i think\b|it['’]s\b|it is\b|we should\b|let['’]s\b)"#
-        return previous.lowercased().range(of: repair, options: .regularExpression) != nil
-            && next.range(of: restatement, options: .regularExpression) != nil
+        if CorrectionCues.opensRepair(next) { return true }
+        // Only the immediately preceding sentence may license a restatement.
+        // Searching an earlier merged repair chained unrelated later thoughts.
+        guard let last = sentences(previous).last else { return false }
+        let restatement = #"^(maybe\b|i think\b|it['’]s\b|it is\b|we should\b|let['’]s\b|peut-être\b|je pense\b|on devrait\b|c['’]est\b)"#
+        return CorrectionCues.containsRepair(last)
+            && next.lowercased().range(of: restatement, options: .regularExpression) != nil
     }
 
     /// Words up to and including one ending in terminal punctuation. Whisper
     /// punctuates its output, so this is where the speaker's sentences end.
     /// Past `maximumChunkLength` a comma or semicolon ends one too. Sentence
     /// detection stays prefix-stable; correction linking happens above it.
-    static func sentences(_ text: String) -> [String] {
+    static func sentences(_ text: String, splittingLongSentences: Bool = true) -> [String] {
         var sentences: [String] = []
         var current = ""
         for word in text.split(whereSeparator: \.isWhitespace) {
             current = current.isEmpty ? String(word) : current + " " + word
             guard let last = word.last else { continue }
-            if ".!?…".contains(last) || (",;".contains(last) && current.count >= maximumChunkLength) {
+            if ".!?…".contains(last) || (splittingLongSentences && ",;".contains(last) && current.count >= maximumChunkLength) {
                 sentences.append(current)
                 current = ""
             }

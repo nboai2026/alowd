@@ -60,11 +60,47 @@ struct RewriteChunkerTests {
         #expect(RewriteChunker.chunks(text) == [text])
     }
 
-    @Test func aCorrectionChainNeverMergesPastTheRewriteGuard() {
+    @Test func aCorrectionChainNeverMergesPastTheLinkedChunkCap() {
         let text = String(repeating: "Actually, the meeting with the design team is on Wednesday at seven. ", count: 80)
         let chunks = RewriteChunker.chunks(text)
         #expect(chunks.count > 1)
-        #expect(chunks.allSatisfy { $0.count <= OllamaPostProcessor.maximumRewriteLength })
+        #expect(chunks.allSatisfy { $0.count <= RewriteChunker.maximumLinkedChunkLength })
+    }
+
+    @Test func anEarlyRepairDoesNotChainThroughALongDictation() {
+        let start = "We planned to use the eastern laboratory for the entire afternoon. Sorry, the western laboratory is available instead."
+        let later = (0..<27).map { index in
+            ["I think the inspection notes for sample \(index) belong in the shared archive.",
+             "Let's review the inventory for batch \(index) before the courier arrives.",
+             "Maybe the technicians can photograph specimen \(index) beside the measuring scale."][index % 3]
+        }.joined(separator: " ")
+        let text = start + " " + later
+        #expect(text.count >= 2_000)
+        let chunks = RewriteChunker.chunks(text)
+        #expect(chunks.allSatisfy { $0.count <= RewriteChunker.maximumLinkedChunkLength })
+        // Main only merges sentences up to its 60-character minimum. Each
+        // later sentence here exceeds that minimum, so its final chunk is last.
+        #expect(chunks.last == RewriteChunker.sentences(text).last)
+        #expect(!RewriteChunker.linksCorrection(previous: chunks[0], next: "I think this is another independent point."))
+        let finalRepair = " Pardon, use the other measuring scale for the photograph."
+        #expect(RewriteChunker.chunks(text + finalRepair).last == later.components(separatedBy: ". ").last! + finalRepair)
+    }
+
+    @Test func linksFrenchAndMixedLanguageRepairsButNotDiscourseFillers() {
+        let previous = "Le rendez-vous avec les chercheurs du laboratoire aura lieu lundi."
+        for marker in ["Non", "Pardon", "Je veux dire", "Enfin non", "Plutôt", "Ou plutôt", "Attends", "En fait non"] {
+            let repair = "\(marker), mardi matin."
+            #expect(RewriteChunker.chunks(previous + " " + repair) == [previous + " " + repair])
+            #expect(CorrectionCues.containsRepair("La date est lundi, \(marker.lowercased()), mardi."))
+        }
+        for filler in ["En fait", "Enfin"] {
+            let next = "\(filler), les participants recevront aussi un compte rendu détaillé."
+            #expect(RewriteChunker.chunks(previous + " " + next) == [previous, next])
+            #expect(!CorrectionCues.containsRepair(next))
+        }
+        #expect(RewriteChunker.linksCorrection(previous: previous, next: "Sorry, Tuesday morning."))
+        #expect(RewriteChunker.linksCorrection(previous: "The workshop is Monday, pardon, mardi. On doit encore confirmer la salle.", next: "I think the team needs lunch." ) == false)
+        #expect(RewriteChunker.linksCorrection(previous: "Pour le lieu je dirais non, enfin non, plutôt ailleurs.", next: "Peut-être au jardin."))
     }
 
     @Test func uncertaintyAndNegationAreNeverDeletedByTheChunker() {
