@@ -2,9 +2,9 @@
 
 ## Decision
 
-**Parakeet Ultra is a strong candidate for an opt-in fast backend. Keep Whisper as the production default until the live dictation path is tested with it.** The local batch decoding advantage is large, including on public human recordings. These results do not establish equivalent gains in stop-to-paste time or broad accuracy superiority.
+**The batch study identified Parakeet Ultra as an opt-in fast backend candidate. The follow-up [live integration report](parakeet-live-integration-2026-12-03.md) documents Alowd 0.4.0’s optional backend and replay results; Whisper remains the default.** The local batch decoding advantage is large, including on public human recordings. These results do not establish equivalent gains in stop-to-paste time or broad accuracy superiority.
 
-Alowd 0.3.0 was published through [PR #2](https://github.com/nboai2026/alowd/pull/2), merged at `6929e975b19593bba712bc201825a87a5e90a01b`. [Its PR checks](https://github.com/nboai2026/alowd/actions/runs/47055426303) and [main's post-merge checks](https://github.com/nboai2026/alowd/actions/runs/47056300875) passed. The comparison lives in a separate package; the production app's speech engine and dependency graph are unchanged.
+Alowd 0.3.0 was published through [PR #2](https://github.com/nboai2026/alowd/pull/2), merged at `6929e975b19593bba712bc201825a87a5e90a01b`. [Its PR checks](https://github.com/nboai2026/alowd/actions/runs/47055426303) and [main's post-merge checks](https://github.com/nboai2026/alowd/actions/runs/47056300875) passed. The initial comparison lived in a separate package and did not change the production speech engine or dependency graph. The later 0.4.0 integration adds the optional dependency through a Swift 6.2 manifest.
 
 ## Setup
 

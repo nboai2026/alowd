@@ -316,6 +316,7 @@ final class RecordingProcessor: PostProcessor, @unchecked Sendable {
         self.delay = delay
     }
 
+    var activeCount: Int { lock.withLock { active } }
     var inputs: [String] { lock.withLock { _inputs } }
     var completed: [String] { lock.withLock { _completed } }
     var modes: [WritingMode] { lock.withLock { _modes } }

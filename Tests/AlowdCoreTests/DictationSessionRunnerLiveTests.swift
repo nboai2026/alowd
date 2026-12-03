@@ -90,6 +90,20 @@ struct DictationSessionRunnerLiveTests {
         #expect(first as AnyObject === second as AnyObject)
     }
 
+    @Test func changingSpeechBackendRebuildsTheSharedPipeline() async throws {
+        let profile = MutableBackendProfile()
+        let (runner, factory) = makeCountingRunner(profile: profile)
+        _ = try await runner.prepareLiveSampleTranscriber()
+        profile.setBackend(.parakeetUltra)
+        _ = try await runner.prepareLiveSampleTranscriber()
+        #expect(factory.callCount == 2)
+        _ = try await runner.prepareLiveSampleTranscriber()
+        #expect(factory.callCount == 2)
+        profile.setBackend(.whisper)
+        _ = try await runner.prepareLiveSampleTranscriber()
+        #expect(factory.callCount == 3)
+    }
+
     // MARK: - Streaming
 
     @Test func aStreamedTranscriptIsUsedWithoutDecodingTheFileAgain() async throws {
@@ -118,6 +132,26 @@ struct DictationSessionRunnerLiveTests {
         #expect(finalText == "batch result")
         #expect(engine.callCount == 1)
         #expect(live.finishCount == 1)
+    }
+
+    @Test func aShorterSnapshotCancelsStaleCleanupBeforeStop() async throws {
+        let first = "This first sentence is comfortably long enough to stand alone."
+        let text = first + " A second sentence is still arriving."
+        let live = FakeLiveTranscriptionController()
+        let processor = RecordingProcessor(delay: 10)
+        let runner = makeRunner(live: live, processor: processor, rewritesIncrementally: true)
+        _ = try await runner.prepareLiveSampleTranscriber()
+        _ = try runner.startRecording()
+        live.emit(update: StreamingTranscriptUpdate(confirmedText: "", text: text,
+            endsInSilence: false, language: nil, rewritePrefetchText: text))
+        for _ in 0..<200 where processor.inputs.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(processor.inputs == [first])
+        live.emit(update: StreamingTranscriptUpdate(confirmedText: "", text: "A corrected short phrase.",
+            endsInSilence: false, language: nil, rewritePrefetchText: "A corrected short phrase."))
+        for _ in 0..<200 where processor.activeCount != 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(processor.activeCount == 0, "Stale speculative cleanup must stop while recording continues")
+        #expect(processor.completed.isEmpty)
+        runner.cancelRecording()
     }
 
     @Test func finalSentencesAreRewrittenWhileTheUserIsStillTalking() async throws {
@@ -256,14 +290,14 @@ struct DictationSessionRunnerLiveTests {
     /// A runner whose engine also decodes live samples, so the shared-instance
     /// behaviour is observable, and whose factory counts how often it is asked
     /// to build a pipeline.
-    private func makeCountingRunner() -> (DictationSessionRunner, CountingPipelineFactory) {
+    private func makeCountingRunner(profile: any ProfileReading = LiveFakeProfileReader()) -> (DictationSessionRunner, CountingPipelineFactory) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("alowd-live-tests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let factory = CountingPipelineFactory()
         let runner = DictationSessionRunner(
             recorder: LiveFakeRecorder(audioFile: root.appendingPathComponent("dictation.wav")),
-            profile: LiveFakeProfileReader(),
+            profile: profile,
             history: LiveFakeHistoryWriter(),
             pipelineFactory: { _ in factory.make() }
         )
@@ -472,4 +506,14 @@ private actor PipelineGate {
 private final class CountingInserter: TextInserter, @unchecked Sendable {
     private(set) var count = 0
     func insert(_ text: String) throws { count += 1 }
+}
+
+private final class MutableBackendProfile: ProfileReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var settings = AppSettings.default
+    func setBackend(_ value: SpeechBackend) { lock.withLock { settings.speechBackend = value } }
+    func bootstrap() throws {}
+    func loadSettings() throws -> AppSettings { lock.withLock { settings } }
+    func loadDictionary() throws -> [DictionaryTerm] { [] }
+    func loadSnippets() throws -> [Snippet] { [] }
 }

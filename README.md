@@ -34,6 +34,14 @@ Alowd is free, open source, and fully offline — and it still does the thing th
 - **Model picker** — Large v3 Turbo by default (most accurate), down to `base` for older Macs.
 - **Optional local rewrite** — if you run [Ollama](https://ollama.com), Alowd can clean up transcripts with a local LLM. Localhost only; falls back instantly if it is slow or unavailable.
 
+## Optional Parakeet Ultra
+
+On Apple silicon with Swift 6.2+, Settings → Speech engine offers **Parakeet Ultra** alongside Whisper. Select it and explicitly install its approximately 615 MB model. Downloads happen only during installation; transcription loads local weights. Whisper remains the default for existing and new profiles.
+
+Parakeet handles 25 European languages automatically. Translation and an explicitly selected unsupported language use Whisper, with an explanation in Settings and the menu. Install the selected Whisper model if you use these options. Older toolchains build the Whisper-only app using `Package.swift`; `Package@swift-6.2.swift` pins FluidAudio 0.18.5 and excludes TTS and diarization.
+
+Live Parakeet results are provisional snapshots of the full recording. Closed sentences can be rewritten speculatively, but a final decode replaces the snapshot rather than appending it. This prevents duplicate prefixes and preserves corrections. Benchmark findings and limits are in [the batch comparison](docs/engine-comparison-2026-12-03.md) and [the live integration report](docs/parakeet-live-integration-2026-12-03.md).
+
 ## Install
 
 Requires macOS 14+ (Apple Silicon strongly recommended) and Xcode 16+ to build.
@@ -46,14 +54,14 @@ Scripts/package-app.sh
 
 Drag `dist/Alowd.app` to `/Applications` and launch it. Alowd lives in your menu bar; the default hotkey is `Control` + `Option` + `Space`.
 
-On first launch, pick **Install Recommended WhisperKit Model** from the menu. It downloads Large v3 Turbo (about 1.6 GB) from `huggingface.co`, once. After downloading, Alowd prepares the model before enabling recording. Wait for **Speech model ready** in the menu bar; the first preparation after installing or rebuilding can take a few minutes while macOS compiles the model for the Neural Engine. Later preparations are generally much faster.
+On first launch, pick **Install Selected Speech Model** from the menu. It downloads Large v3 Turbo (about 1.6 GB) from `huggingface.co`, once. After downloading, Alowd prepares the model before enabling recording. Wait for **Speech model ready** in the menu bar; the first preparation after installing or rebuilding can take a few minutes while macOS compiles the model for the Neural Engine. Later preparations are generally much faster.
 
 ### Recommended setup
 
 What the fast, cleaned-up experience needs beyond the install above:
 
 1. **Grant permissions** when asked: Microphone, and Accessibility (so Alowd can paste).
-2. **Transcription model:** Large v3 Turbo, which "Install Recommended" already gives you. On an older or 8 GB Mac, pick Small or Base in Settings → Model instead.
+2. **Transcription model:** Large v3 Turbo, which "Install Recommended" already gives you. On an older or 8 GB Mac, pick Small or Base in Settings → Speech engine instead.
 3. **Cleanup (optional, recommended):** install [Ollama](https://ollama.com) and pull a model that fits your Mac's memory. Then, in Settings → Ollama rewrite, turn on **Rewrite with local Ollama** and put the model's name in **Model**:
 
    | Your Mac's memory | Model | Notes |
@@ -126,6 +134,8 @@ Wispr Flow is a genuinely good product and the inspiration for this one; it is a
 Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). The codebase is small and layered: `Sources/AlowdCore` holds all logic behind protocol seams with fakes in tests, and `Sources/AlowdApp` is SwiftUI plus the composition root. `swift test` runs the regression suite and should stay green. `docs/stt-benchmark.md` explains `AlowdBench`, which measures how long you wait after stopping.
 
 ## Credits
+
+Parakeet Ultra uses [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache 2.0).
 
 Built on [WhisperKit](https://github.com/argmaxinc/WhisperKit) by [Argmax](https://www.takeargmax.com) (MIT), which does the hard part.
 

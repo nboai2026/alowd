@@ -14,6 +14,9 @@ import AlowdCore
 //   ALOWD_BENCH_E2E=1                 replay each file in real time through
 //                                     streaming + incremental rewrite and time
 //                                     stop -> final text, against today's path
+//   ALOWD_BENCH_BACKEND=parakeet_ultra  override engine without changing settings
+//   ALOWD_BENCH_PROFILE=<path>       isolated model profile for replay
+//   ALOWD_BENCH_CANCEL_CHECK=1       cancel a decode and verify recovery
 //   ALOWD_BENCH_RUNS=10                repeat each E2E case (default 1)
 //   ALOWD_BENCH_PAUSE=0.7              choose one stop delay (default 0 and 0.7)
 //   ALOWD_BENCH_JSON=1                 emit raw/final transcript JSON for scoring
@@ -142,9 +145,16 @@ final class ReplaySource: LiveAudioSource, @unchecked Sendable {
 func endToEnd(paths: [String]) async throws {
     let rewriteModel = env["ALOWD_BENCH_OLLAMA_MODEL"] ?? settings.ollamaModel
     guard settings.enableOllamaRewrite else { fatalError("The end-to-end bench measures the Ollama rewrite; enable it first.") }
-    let engine = try await WhisperKitTranscriptionEngine(
-        modelPath: folder, modelRoot: modelRoot, language: settings.language, translateToEnglish: settings.translateToEnglish
-    )
+    var benchmarkSettings = settings
+    if let backend = env["ALOWD_BENCH_BACKEND"].flatMap(SpeechBackend.init(rawValue:)) {
+        benchmarkSettings.speechBackend = backend
+    }
+    if let root = env["ALOWD_BENCH_PROFILE"] { benchmarkSettings.profileDirectory = URL(fileURLWithPath: root) }
+    if let language = env["ALOWD_BENCH_LANGUAGE"] {
+        benchmarkSettings.language = language == "auto" ? nil : language
+    }
+    let engine = try await SpeechEngineFactory.make(settings: benchmarkSettings)
+    print("Backend: \(benchmarkSettings.effectiveSpeechBackend.displayName)")
     let fallback = BenchmarkFallback()
     let ollama = OllamaPostProcessor(
         config: OllamaConfig(baseURL: settings.ollamaBaseURL, model: rewriteModel),
@@ -157,6 +167,23 @@ func endToEnd(paths: [String]) async throws {
     // Warm both engines so neither pays a first-use cost inside a measurement.
     _ = try await engine.transcribeSegments([Float](repeating: 0, count: 16_000), languageHint: nil, shouldContinue: { true })
     _ = try await ollama.process(PostProcessingInput(rawText: "Warming up.", mode: mode, dictionary: dictionary, snippets: []))
+
+    if env["ALOWD_BENCH_CANCEL_CHECK"] == "1", let path = paths.first {
+        let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: path)
+        let expected = try await engine.transcribe(audioFile: URL(fileURLWithPath: path)).text
+        let cancelled = Task { try await engine.transcribeSegments(samples, languageHint: nil, shouldContinue: { !Task.isCancelled }) }
+        try await Task.sleep(for: .milliseconds(20))
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            throw NSError(domain: "AlowdBench", code: 1, userInfo: [NSLocalizedDescriptionKey: "Decode completed before cancellation; use a longer clip."])
+        } catch is CancellationError { print("Cancelled decode rejected its result.") }
+        let recovered = try await engine.transcribe(audioFile: URL(fileURLWithPath: path)).text
+        guard recovered == expected else {
+            throw NSError(domain: "AlowdBench", code: 2, userInfo: [NSLocalizedDescriptionKey: "Transcript changed after cancelled decode."])
+        }
+        print("Recovery decode matches the fresh batch transcript.")
+    }
 
     let runs = Int(env["ALOWD_BENCH_RUNS"] ?? "1") ?? 1
     let pauses = env["ALOWD_BENCH_PAUSE"].flatMap(Double.init).map { [$0] } ?? [0.0, 0.7]
@@ -180,13 +207,13 @@ func endToEnd(paths: [String]) async throws {
                 let tracedEngine = TracingEngine(inner: engine, trace: env["ALOWD_BENCH_TRACE"] != nil)
                 let controller = LiveTranscriptionController(source: source, engineProvider: { tracedEngine })
                 let traced = TracingProcessor(inner: ollama)
-                let rewriter = IncrementalRewriter(processor: traced, mode: mode, dictionary: dictionary, snippets: [], language: settings.language)
+                let rewriter = IncrementalRewriter(processor: traced, mode: mode, dictionary: dictionary, snippets: [], language: benchmarkSettings.language)
                 var latest: StreamingTranscriptUpdate?
                 controller.start(onPartial: { _ in }, onUpdate: { update in
                     latest = update
                     let chunks = update.endsInSilence
                         ? RewriteChunker.chunks(update.text)
-                        : RewriteChunker.closedChunks(update.confirmedText)
+                        : RewriteChunker.closedChunks(update.rewritePrefetchText ?? update.confirmedText)
                     Task { await rewriter.prefetch(chunks, speculative: update.endsInSilence) }
                 })
                 // Real time, in the 100 ms buffers a microphone delivers.
@@ -225,7 +252,8 @@ func endToEnd(paths: [String]) async throws {
                         "raw": streamed.text, "output": final,
                         "model_fallback_chunks": modelFallbacks,
                         "deadline_fallback_chunks": deadlineFallbacks,
-                        "variant": env["ALOWD_BENCH_VARIANT"] ?? "candidate"
+                        "variant": env["ALOWD_BENCH_VARIANT"] ?? "candidate",
+                        "backend": benchmarkSettings.effectiveSpeechBackend.rawValue
                     ])
                 }
                 print("  after  (stop \(pause == 0 ? "on the last word" : "\(pause)s after it")): \(f(done.timeIntervalSince(stop)))s after stop  (tail \(f(transcribed.timeIntervalSince(stop)))s + rewrite \(f(done.timeIntervalSince(transcribed)))s)  WER vs batch \(String(format: "%.1f", wordErrorRate(reference: batch.text, hypothesis: streamed.text) * 100))%")
@@ -273,6 +301,7 @@ final class TracingProcessor: PostProcessor, @unchecked Sendable {
 
 /// Logs every streaming decode: how much audio, how long, what came back.
 final class TracingEngine: LiveSampleTranscribing, @unchecked Sendable {
+    var usesWholeRecordingSnapshots: Bool { inner.usesWholeRecordingSnapshots }
     private let inner: LiveSampleTranscribing
     private let trace: Bool
     private let began = Date()
