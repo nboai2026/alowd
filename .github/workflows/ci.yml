@@ -7,9 +7,10 @@ on:
 
 jobs:
   build-and-test:
-    # Package.swift needs Swift tools 6.0+. macos-14 defaults to Xcode 15.4
-    # (Swift 5.10); macos-26 defaults to Xcode 26.x.
+    # The package requires Swift tools 6.0+; select a compatible Xcode explicitly.
     runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
 
@@ -19,14 +20,23 @@ jobs:
           path: |
             .build
             ~/.swiftpm
-          key: ${{ runner.os }}-swiftpm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode26.6-swiftpm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swiftpm-
+            ${{ runner.os }}-${{ runner.arch }}-xcode26.6-swiftpm-
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
 
       - name: Build
-        run: |
-          swift --version
-          swift build
+        run: swift build
 
       - name: Test
         run: swift test
+
+      - name: Release build and package smoke check
+        run: |
+          Scripts/package-app.sh
+          plutil -lint dist/Alowd.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/Alowd.app

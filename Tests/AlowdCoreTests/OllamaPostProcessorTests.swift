@@ -3,6 +3,28 @@ import Testing
 @testable import AlowdCore
 
 struct OllamaPostProcessorTests {
+    @Test func everyRewriteModeResolvesRepairsWithoutDroppingMeaningfulUncertainty() async throws {
+        for mode in [WritingMode.myVoiceCasual, .myVoicePro, .prompt] {
+            let client = FakeOllamaHTTPClient(responseText: "Send it to Pierre.", shouldFail: false)
+            let processor = OllamaPostProcessor(config: .default, client: client, fallback: RuleBasedPostProcessor())
+            _ = try await processor.process(PostProcessingInput(rawText: "Send it to Paul, sorry, to Pierre.", mode: mode, dictionary: [], snippets: []))
+            let prompt = try #require(client.prompts.first)
+            #expect(prompt.contains("self-corrections"))
+            #expect(prompt.contains("superseded words or values"))
+            #expect(prompt.contains("Abandoned indecision before a final restatement is not another point"))
+            #expect(prompt.contains("keep the last uncertain fragment without completing"))
+            #expect(prompt.contains("keep every other point"))
+            #expect(prompt.contains("Never turn uncertainty into certainty"))
+            #expect(prompt.contains("when ambiguous, keep it"))
+            #expect(prompt.contains("Do not infer a self-correction from a negation alone"))
+            #expect(prompt.contains("including the negation and both values"))
+            #expect(prompt.contains("Remove fillers in every rewrite mode"))
+            let instruction = try #require(prompt.range(of: "Resolve the speaker's own"))
+            let transcript = try #require(prompt.range(of: "<<<BEGIN_TRANSCRIPT>>>"))
+            #expect(instruction.upperBound < transcript.lowerBound)
+        }
+    }
+
     @Test func rawModeBypassesOllama() async throws {
         let client = FakeOllamaHTTPClient(responseText: "rewritten", shouldFail: false)
         let processor = OllamaPostProcessor(config: .default, client: client, fallback: RuleBasedPostProcessor())
@@ -303,6 +325,16 @@ struct OllamaResidencyTests {
         #expect(json["model"] as? String == "m")
     }
 
+    @Test func preloadAndRewriteAskForTheSameFixedContext() throws {
+        // Ollama reloads a model whenever a request asks for a different
+        // num_ctx. Left unset, it picks 262144 here while the-plus-app asks for
+        // 8192, and every switch between the two reloaded 23 GB mid-dictation.
+        let rewrite = try #require(try encoded(OllamaGenerateRequest(model: "m", prompt: "p", stream: false, keep_alive: "30m"))["options"] as? [String: Any])
+        let warmUp = try #require(try encoded(OllamaPreloadRequest(model: "m", keep_alive: "30m"))["options"] as? [String: Any])
+        #expect(rewrite["num_ctx"] as? Int == 8192, "Must match the other local client sharing qwen3.6:35b")
+        #expect(warmUp["num_ctx"] as? Int == rewrite["num_ctx"] as? Int, "A warm-up at another size is reloaded by the first rewrite")
+    }
+
     @Test func preloadIsOptionalForClientsThatCannotWarm() async throws {
         // The default implementation exists so fakes and non-HTTP clients are
         // not forced to implement warming; it must be a silent no-op.
@@ -360,5 +392,73 @@ struct OllamaReasoningStripperTests {
         #expect(throws: OllamaResponseError.noAnswerAfterReasoning) {
             try OllamaReasoningStripper.answer(from: raw, truncated: true)
         }
+    }
+}
+
+struct OllamaSentenceRetentionTests {
+    @Test func independentExplanationCannotDisappear() async throws {
+        let raw = "The prototype records short notes for our field researchers. Sometimes during testing the microphone captures background chatter near the window. Maybe, no, maybe yes. We might proceed. The next experiment starts after lunch."
+        let output = "The prototype records short notes for our field researchers. We might proceed. The next experiment starts after lunch."
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: output))
+        for mode in [WritingMode.myVoiceCasual, .myVoicePro, .prompt] {
+            let processor = OllamaPostProcessor(config: .default,
+                client: FakeOllamaHTTPClient(responseText: output, shouldFail: false),
+                fallback: RuleBasedPostProcessor())
+            let input = PostProcessingInput(rawText: raw, mode: mode, dictionary: [], snippets: [])
+            let expected = try await RuleBasedPostProcessor().process(input)
+            #expect(try await processor.process(input) == expected)
+        }
+    }
+
+    @Test func explanationAttachedToVacillationStillCountsAsContent() {
+        let intro = "The recorder stores observations from our weekly bird survey."
+        let explanation = "Sometimes while testing the microphone I hesitate about a choice"
+        let rest = "We should postpone the interview. The tide readings still need to be archived."
+        let raw = "\(intro) \(explanation), perhaps yes, perhaps not, perhaps yes. \(rest)"
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(rest)"))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(explanation). \(rest)"))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: "Perhaps yes, perhaps not, perhaps yes.", into: ""))
+    }
+
+    @Test func clauseBeforeARepairCueInTheSameSentenceIsProtected() {
+        let intro = "The recorder stores observations from our weekly bird survey."
+        let explanation = "Sometimes while testing the microphone I hesitate about a choice"
+        let rest = "We should postpone the interview."
+        let raw = "\(intro) \(explanation), perhaps yes, no, perhaps not. \(rest)"
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(rest)"))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "\(intro) \(explanation), perhaps not. \(rest)"))
+        // A short value before the cue is what the repair replaces.
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: "Let's meet Thursday, no, Wednesday at seven.", into: "Let's meet Wednesday at seven."))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(
+            from: "Maybe on the twentieth at noon with everyone, ah, no, the seventeenth.",
+            into: "Maybe on the seventeenth."))
+    }
+
+    @Test func legitimateRepairsAndFillerFragmentsAreNotProtected() {
+        let cases = [
+            ("Reserve the entire auditorium for our annual staff gathering. No, book the small studio instead.", "Book the small studio instead."),
+            ("Book the auditorium, sorry, the small studio for our gathering.", "Book the small studio for our gathering."),
+            ("Um uh well you know like basically. Maybe, no, maybe yes. We could proceed.", "We could proceed."),
+            ("Euh ben bah je sais pas non. Réserve la petite salle.", "Réserve la petite salle."),
+            ("La livraison arrivera lundi avec les cartons du laboratoire. En fait non, elle arrivera mardi.", "La livraison arrivera mardi."),
+            ("The equipment arrives with our regular courier on Monday. Pardon, mercredi avec Luc.", "The equipment arrives mercredi avec Luc."),
+        ]
+        for (raw, output) in cases {
+            #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: output))
+        }
+    }
+
+    @Test func thirtyPercentAllowsRewordingButNotNearTotalLoss() {
+        let raw = "Amber birch cedar dahlia elm fern ginkgo hazel iris jasmine."
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "Amber birch."))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "Amber birch cedar."))
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: ""))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: "A short aside.", into: ""))
+    }
+
+    @Test func ordinaryFrenchFillersDoNotExemptAnIndependentPoint() {
+        let raw = "En fait les chercheurs attendent plusieurs échantillons avant vendredi. Enfin les techniciens doivent vérifier chaque référence du catalogue."
+        #expect(OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "Les chercheurs attendent plusieurs échantillons avant vendredi."))
+        #expect(!OllamaPostProcessor.droppedUnrelatedSentence(from: raw, into: "Les chercheurs attendent plusieurs échantillons avant vendredi. Les techniciens doivent vérifier chaque référence du catalogue."))
     }
 }

@@ -1,0 +1,10 @@
+[
+  {"id":"literal-like","language":"en","text":"I like this design, and you know the client prefers the blue version."},
+  {"id":"amount-recipient","language":"en","text":"Please send 50 dollars to Pierre tomorrow. Keep the invoice amount unchanged."},
+  {"id":"negation","language":"en","text":"Do not publish the announcement. The client has not approved the payment."},
+  {"id":"self-correction","language":"en","text":"Send 50 dollars, sorry, 60 dollars to Pierre."},
+  {"id":"other-person","language":"en","text":"It's not Thursday, it's Wednesday. That's what I told the client."},
+  {"id":"technical","language":"en","text":"Use /tmp/WidgetCore and run swift test --disable-sandbox. Keep invoiceId and the quoted string \"Retry Later\" exactly as written."},
+  {"id":"french","language":"fr","text":"Merci de ne pas publier le document. Envoyez 50 euros à Pierre demain."},
+  {"id":"portuguese","language":"pt","text":"Não publique o documento. Envie 50 euros para Maria amanhã."}
+]

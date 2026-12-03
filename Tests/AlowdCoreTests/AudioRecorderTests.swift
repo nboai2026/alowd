@@ -3,7 +3,7 @@ import Testing
 @testable import AlowdCore
 
 struct AudioRecorderTests {
-    @Test func beginWhileRecordingThrowsAlreadyRecording() throws {
+    @Test(.enabled(if: captureComponentAvailable)) func beginWhileRecordingThrowsAlreadyRecording() throws {
         let recorder = AudioRecorder()
         defer { try? recorder.discardTemporaryRecording() }
 
@@ -27,7 +27,7 @@ struct AudioRecorderTests {
         }
     }
 
-    @Test func finishHandsOverFileAndLeavesRecorderIdle() throws {
+    @Test(.enabled(if: captureComponentAvailable)) func finishHandsOverFileAndLeavesRecorderIdle() throws {
         let recorder = AudioRecorder()
         let started: URL
         do {
@@ -49,7 +49,7 @@ struct AudioRecorderTests {
         #expect(FileManager.default.fileExists(atPath: finished.path), "Discard after finish must not delete the handed-over recording")
     }
 
-    @Test func discardIsIdempotentAndDeletesTemporaryAudio() throws {
+    @Test(.enabled(if: captureComponentAvailable)) func discardIsIdempotentAndDeletesTemporaryAudio() throws {
         let recorder = AudioRecorder()
 
         // Discarding an idle recorder is a harmless no-op.

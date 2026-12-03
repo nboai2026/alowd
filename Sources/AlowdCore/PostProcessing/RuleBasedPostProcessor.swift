@@ -7,12 +7,13 @@ public final class RuleBasedPostProcessor: PostProcessor {
         if input.mode == .raw {
             // Raw mode skips rewriting, but dictionary replacement rules are
             // user-requested spelling corrections and always apply.
-            return applyDictionary(input.rawText, dictionary: input.dictionary)
+            return TextPersonalization.applyDictionary(input.rawText, dictionary: input.dictionary)
         }
 
-        var text = applyDictionary(input.rawText, dictionary: input.dictionary)
-        text = SnippetExpander(snippets: input.snippets).expand(text)
-        text = normalizePathSpeech(text)
+        let corrected = TextPersonalization.applyDictionary(input.rawText, dictionary: input.dictionary)
+        let prepared = TextPersonalization.Prepared(corrected, snippets: input.snippets)
+        var text = prepared.text
+        if input.mode == .prompt { text = Self.normalizePathSpeech(text) }
 
         if input.mode != .prompt {
             text = removeFillers(text)
@@ -23,34 +24,13 @@ public final class RuleBasedPostProcessor: PostProcessor {
             text = sentenceCase(text)
         }
 
-        return text
-    }
-
-    /// Applies misspelling→correction rules on word boundaries so "cat" never
-    /// rewrites the middle of "catalog".
-    private func applyDictionary(_ text: String, dictionary: [DictionaryTerm]) -> String {
-        dictionary.reduce(text) { current, term in
-            let phrase = term.phrase.trimmingCharacters(in: .whitespaces)
-            guard !phrase.isEmpty else { return current }
-            var pattern = NSRegularExpression.escapedPattern(for: phrase)
-            // \b only works next to word characters; skip it for phrases that
-            // start or end with symbols (paths, slash commands...).
-            if phrase.first?.isLetter == true || phrase.first?.isNumber == true {
-                pattern = "\\b" + pattern
-            }
-            if phrase.last?.isLetter == true || phrase.last?.isNumber == true {
-                pattern += "\\b"
-            }
-            return current.replacingOccurrences(
-                of: pattern,
-                with: NSRegularExpression.escapedTemplate(for: term.replacement),
-                options: [.regularExpression, .caseInsensitive]
-            )
-        }
+        return prepared.restore(text) ?? corrected
     }
 
     private func removeFillers(_ text: String) -> String {
-        let fillers = ["um", "uh", "you know", "like"]
+        // “like” and “you know” can carry meaning; context-free deletion is
+        // destructive (“I like this” / “Do you know Pierre?”).
+        let fillers = ["um", "uh"]
         return fillers.reduce(text) { current, filler in
             current.replacingOccurrences(
                 of: "\\b\(NSRegularExpression.escapedPattern(for: filler))\\b",
@@ -60,7 +40,7 @@ public final class RuleBasedPostProcessor: PostProcessor {
         }
     }
 
-    private func normalizePathSpeech(_ text: String) -> String {
+    static func normalizePathSpeech(_ text: String) -> String {
         text
             .replacingOccurrences(of: " slash ", with: "/")
             .replacingOccurrences(of: " dash ", with: "-")

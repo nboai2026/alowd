@@ -25,6 +25,11 @@ public typealias DictationPipelineFactory = @Sendable (AppSettings) async throws
 
 @MainActor
 public final class DictationSessionRunner {
+    public enum ProcessingStage: String, Sendable {
+        case finishingSpeech = "Finishing speech…"
+        case cleaningUp = "Cleaning up…"
+        case sendingPaste = "Sending paste…"
+    }
     /// Single source of truth for the dictation lifecycle. UI state derives from this.
     public enum State: Equatable, Sendable {
         case idle
@@ -58,6 +63,8 @@ public final class DictationSessionRunner {
     private let history: TranscriptHistoryWriting
     private let pipelineFactory: DictationPipelineFactory
     private let now: () -> Date
+    private let destinationChecker: (any DictationDestinationChecking)?
+    private var destination: DictationDestination?
     private var cachedPipeline: (key: PipelineCacheKey, pipeline: DictationPipeline)?
     /// The build currently in progress, so concurrent callers join it instead
     /// of starting a second one. See `makePipeline`.
@@ -79,6 +86,11 @@ public final class DictationSessionRunner {
     /// Language the engine decoded the last dictation with, when it reported
     /// one. Shown to the user so a wrong auto-detect is obvious.
     public private(set) var lastDetectedLanguage: String?
+    /// Available even when both paste and disk persistence fail.
+    public private(set) var lastCompletedResult: TranscriptRecord?
+    public private(set) var lastHistoryError: String?
+    public private(set) var activeMode: WritingMode?
+    public var onProcessingStageChanged: ((ProcessingStage) -> Void)?
 
     /// Recordings shorter than this are discarded rather than transcribed: a
     /// stray tap (especially in push-to-talk) otherwise yields a header-only
@@ -118,12 +130,14 @@ public final class DictationSessionRunner {
         profile: ProfileReading,
         history: TranscriptHistoryWriting,
         pipelineFactory: @escaping DictationPipelineFactory,
+        destinationChecker: (any DictationDestinationChecking)? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.recorder = recorder
         self.profile = profile
         self.history = history
         self.pipelineFactory = pipelineFactory
+        self.destinationChecker = destinationChecker
         self.now = now
     }
 
@@ -132,10 +146,15 @@ public final class DictationSessionRunner {
         guard state == .idle else { throw DictationSessionRunnerError.sessionAlreadyActive }
         try profile.bootstrap()
         session += 1
+        destination = destinationChecker?.capture()
+        lastHistoryError = nil
         sessionRewriter = nil
         latestUpdate = nil
+        let settings = try profile.loadSettings()
+        let mode = destination?.appBundleIdentifier.flatMap { settings.appWritingModes[$0] } ?? settings.defaultMode
+        activeMode = mode
         sessionRewriteInputs = try? RewriteInputs(
-            mode: profile.loadSettings().defaultMode,
+            mode: mode,
             dictionary: profile.loadDictionary(),
             snippets: profile.loadSnippets()
         )
@@ -222,9 +241,10 @@ public final class DictationSessionRunner {
         guard state == .recording else { throw DictationSessionRunnerError.notRecording }
         let stoppedAt = Date()
         let stoppingSession = session
+        let insertionDestination = destination
         state = .transcribing
         defer {
-            if state == .transcribing {
+            if session == stoppingSession, state == .transcribing {
                 state = .idle
             }
         }
@@ -255,6 +275,7 @@ public final class DictationSessionRunner {
         // Capture has stopped, so streaming now has every sample. Usually it
         // has already transcribed nearly all of them.
         prefetchRewritesAtStop()
+        onProcessingStageChanged?(.finishingSpeech)
         let streamed = await liveTranscription?.finish()
         // Cancelled while finishing, and possibly already recording again:
         // the stream now belongs to the newer recording.
@@ -264,7 +285,7 @@ public final class DictationSessionRunner {
         let settings = try profile.loadSettings()
         let dictionary = try profile.loadDictionary()
         let snippets = try profile.loadSnippets()
-        let mode = selectedMode ?? settings.defaultMode
+        let mode = selectedMode ?? activeMode ?? settings.defaultMode
         let pipeline = try await makePipeline(settings: settings)
 
         var transcriptionAudioFile = audioFile
@@ -294,12 +315,13 @@ public final class DictationSessionRunner {
         let transcribeStart = stoppedAt
         let transcript: TranscriptResult
         if let streamed {
-            transcript = TranscriptResult(text: streamed.text, confidence: 1.0, language: streamed.language)
+            transcript = TranscriptResult(text: streamed.text, language: streamed.language)
         } else {
             transcript = try await pipeline.engine.transcribe(audioFile: transcriptionAudioFile)
         }
         try ensureStillCurrent(stoppingSession)
         let processStart = Date()
+        onProcessingStageChanged?(.cleaningUp)
         let inputs = RewriteInputs(mode: mode, dictionary: dictionary, snippets: snippets)
         let finalText = try await pipeline.process(
             transcript,
@@ -323,25 +345,39 @@ public final class DictationSessionRunner {
             mode: mode,
             rawText: transcript.text,
             finalText: finalText,
-            appBundleIdentifier: frontmostAppBundleIdentifier(),
+            appBundleIdentifier: insertionDestination?.appBundleIdentifier ?? frontmostAppBundleIdentifier(),
             retainedAudioPath: retainedAudioURL?.path,
             audioDurationSeconds: audioDuration
         )
-        // History is written after pasting, since rewriting the whole history
-        // file is not something the user should wait for. It is still written
-        // when the paste fails, so the transcript is never lost; persistence
-        // itself stays best effort.
+        // Keep the completed result independently of the pasteboard and disk.
+        lastCompletedResult = record
         do {
+            if let destinationChecker {
+                guard let insertionDestination, destinationChecker.isCurrent(insertionDestination) else {
+                    throw TextInserterError.destinationChanged
+                }
+            }
+            onProcessingStageChanged?(.sendingPaste)
             try pipeline.insert(finalText)
         } catch {
-            try? history.append(record)
+            persist(record)
             throw error
         }
         let stopToInsert = Date().timeIntervalSince(stoppedAt)
         lastTiming = timing.withStopToInsert(stopToInsert)
         record.stopToInsertSeconds = stopToInsert
-        try? history.append(record)
+        lastCompletedResult = record
+        persist(record)
         return finalText
+    }
+
+    private func persist(_ record: TranscriptRecord) {
+        do {
+            try history.append(record)
+            lastHistoryError = nil
+        } catch {
+            lastHistoryError = error.localizedDescription
+        }
     }
 
     /// Throws when the dictation was cancelled at any await along the way,
@@ -411,6 +447,9 @@ public final class DictationSessionRunner {
     public func cancelRecording() {
         liveTranscription?.stop()
         session += 1
+        if let rewriter = sessionRewriter?.rewriter {
+            Task { await rewriter.cancel() }
+        }
         sessionRewriter = nil
         recordingStartedAt = nil
         state = .idle

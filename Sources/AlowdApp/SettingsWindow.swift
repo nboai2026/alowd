@@ -28,8 +28,13 @@ enum SettingsWindowID {
 
 @MainActor
 final class SettingsWindowModel: ObservableObject {
+    struct ApplicationOption: Identifiable {
+        let id: String
+        let name: String
+    }
     @Published var settings: AppSettings = .default
     @Published var errorMessage: String?
+    @Published var applications: [ApplicationOption] = []
 
     // Model section
     @Published var variantStates: [String: WhisperKitModelStatus] = [:]
@@ -86,6 +91,21 @@ final class SettingsWindowModel: ObservableObject {
         refreshVariantStates()
         refreshPermissions()
         refreshLaunchAtLogin()
+        refreshApplications()
+    }
+
+    func refreshApplications() {
+        var names: [String: String] = [:]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let bundle = app.bundleIdentifier, bundle != Bundle.main.bundleIdentifier else { continue }
+            names[bundle] = app.localizedName ?? bundle
+        }
+        for bundle in settings.appWritingModes.keys where names[bundle] == nil {
+            names[bundle] = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)?
+                .deletingPathExtension().lastPathComponent ?? bundle
+        }
+        applications = names.map { ApplicationOption(id: $0.key, name: $0.value) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     /// Persists the current settings and tells the menu-bar model to re-read them.
@@ -225,8 +245,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            setupSection
             modelSection
             languageSection
+            appProfilesSection
             ollamaSection
             privacySection
             generalSection
@@ -241,6 +263,22 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(minWidth: 520, minHeight: 560)
         .onAppear { model.reload() }
+    }
+
+    @ViewBuilder
+    private var setupSection: some View {
+        let installed = model.variantStates[model.settings.modelVariant]?.isReady == true
+        if !model.microphoneGranted || !model.accessibilityGranted || !installed {
+            Section("Set up dictation") {
+                Label("1. Allow microphone access", systemImage: model.microphoneGranted ? "checkmark.circle.fill" : "circle")
+                Label("2. Allow Accessibility for pasting", systemImage: model.accessibilityGranted ? "checkmark.circle.fill" : "circle")
+                Label("3. Install your speech model below", systemImage: installed ? "checkmark.circle.fill" : "circle")
+                Text("After installing, wait for “Speech model ready” in the menu bar. The first preparation can take a few minutes. Then focus a text field and use \(model.settings.dictationShortcut.displayName).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Refresh setup status") { model.refreshPermissions(); model.refreshVariantStates() }
+            }
+        }
     }
 
     private var modelSection: some View {
@@ -301,6 +339,28 @@ struct SettingsView: View {
                 get: { model.settings.translateToEnglish },
                 set: { newValue in model.save { $0.translateToEnglish = newValue } }
             ))
+        }
+    }
+
+    private var appProfilesSection: some View {
+        Section("Writing profiles") {
+            DisclosureGroup("Choose a writing style for each app") {
+                ForEach(model.applications) { app in
+                    Picker(app.name, selection: Binding<WritingMode?>(
+                        get: { model.settings.appWritingModes[app.id] },
+                        set: { value in model.save { $0.appWritingModes[app.id] = value } }
+                    )) {
+                        Text("Use default").tag(nil as WritingMode?)
+                        ForEach(WritingMode.allCases, id: \.self) { mode in
+                            Text(mode.displayName).tag(mode as WritingMode?)
+                        }
+                    }
+                }
+                Button("Refresh apps") { model.refreshApplications() }
+            }
+            Text("Open an app to add its profile. The style is chosen when recording starts; no screen content is read.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -381,7 +441,7 @@ struct SettingsView: View {
                     Text(mode.displayName).tag(mode)
                 }
             }
-            Text("Push to talk records only while the shortcut is held down. Esc cancels a recording in either mode.")
+            Text("Push to talk records only while the shortcut is held down. Esc cancels recording or processing in either mode.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Toggle("Show dictation overlay", isOn: Binding(

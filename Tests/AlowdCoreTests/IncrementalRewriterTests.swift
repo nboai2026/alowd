@@ -17,9 +17,9 @@ struct RewriteChunkerTests {
         #expect(chunks == ["Okay. Yeah. So the deploy went out on Tuesday and nobody noticed anything wrong."])
     }
 
-    @Test func closedChunksNeverChangeAsMoreSpeechArrives() {
-        // The whole incremental rewrite rests on this: a chunk rewritten while
-        // the user was talking must be exactly a chunk of the final text.
+    @Test func ordinaryClosedChunksStayStableAsMoreSpeechArrives() {
+        // Ordinary speech still reuses its chunks. Only a subsequent correction
+        // may reopen a chunk, covered by the invalidation tests below.
         let final = "Um so the first thing I wanted to say is that the build is green again. "
             + "The second thing is that we should ship on Thursday. Right. "
             + "And then the last thing is the docs, which still mention the old flag, and that needs a fix. "
@@ -45,9 +45,106 @@ struct RewriteChunkerTests {
     @Test func emptyTextHasNoChunks() {
         #expect(RewriteChunker.chunks("   ").isEmpty)
     }
+
+    @Test func correctionsSeeTheSupersededSentence() {
+        let first = "The meeting with the design team should be on Thursday at three."
+        for repair in ["Actually, Wednesday at seven.", "Sorry, Wednesday at seven.",
+                       "No, I mean Wednesday at seven.", "Wait, Wednesday at seven.",
+                       "Make that Wednesday at seven.", "It's actually Wednesday at seven."] {
+            #expect(RewriteChunker.chunks("\(first) \(repair)") == ["\(first) \(repair)"])
+        }
+    }
+
+    @Test func vacillationAndItsFinalHedgeStayTogether() {
+        let text = "Sometimes I repeat myself while deciding what to do, and I would say maybe, no, I don't think, no, maybe yes. Maybe we should agree."
+        #expect(RewriteChunker.chunks(text) == [text])
+    }
+
+    @Test func aCorrectionChainNeverMergesPastTheLinkedChunkCap() {
+        let text = String(repeating: "Actually, the meeting with the design team is on Wednesday at seven. ", count: 80)
+        let chunks = RewriteChunker.chunks(text)
+        #expect(chunks.count > 1)
+        #expect(chunks.allSatisfy { $0.count <= RewriteChunker.maximumLinkedChunkLength })
+    }
+
+    @Test func anEarlyRepairDoesNotChainThroughALongDictation() {
+        let start = "We planned to use the eastern laboratory for the entire afternoon. Sorry, the western laboratory is available instead."
+        let later = (0..<27).map { index in
+            ["I think the inspection notes for sample \(index) belong in the shared archive.",
+             "Let's review the inventory for batch \(index) before the courier arrives.",
+             "Maybe the technicians can photograph specimen \(index) beside the measuring scale."][index % 3]
+        }.joined(separator: " ")
+        let text = start + " " + later
+        #expect(text.count >= 2_000)
+        let chunks = RewriteChunker.chunks(text)
+        #expect(chunks.allSatisfy { $0.count <= RewriteChunker.maximumLinkedChunkLength })
+        // Main only merges sentences up to its 60-character minimum. Each
+        // later sentence here exceeds that minimum, so its final chunk is last.
+        #expect(chunks.last == RewriteChunker.sentences(text).last)
+        #expect(!RewriteChunker.linksCorrection(previous: chunks[0], next: "I think this is another independent point."))
+        let finalRepair = " Pardon, use the other measuring scale for the photograph."
+        #expect(RewriteChunker.chunks(text + finalRepair).last == later.components(separatedBy: ". ").last! + finalRepair)
+    }
+
+    @Test func linksFrenchAndMixedLanguageRepairsButNotDiscourseFillers() {
+        let previous = "Le rendez-vous avec les chercheurs du laboratoire aura lieu lundi."
+        for marker in ["Non", "Pardon", "Je veux dire", "Enfin non", "Plutôt", "Ou plutôt", "Attends", "En fait non"] {
+            let repair = "\(marker), mardi matin."
+            #expect(RewriteChunker.chunks(previous + " " + repair) == [previous + " " + repair])
+            #expect(CorrectionCues.containsRepair("La date est lundi, \(marker.lowercased()), mardi."))
+        }
+        for filler in ["En fait", "Enfin"] {
+            let next = "\(filler), les participants recevront aussi un compte rendu détaillé."
+            #expect(RewriteChunker.chunks(previous + " " + next) == [previous, next])
+            #expect(!CorrectionCues.containsRepair(next))
+        }
+        #expect(RewriteChunker.linksCorrection(previous: previous, next: "Sorry, Tuesday morning."))
+        #expect(RewriteChunker.linksCorrection(previous: "The workshop is Monday, pardon, mardi. On doit encore confirmer la salle.", next: "I think the team needs lunch." ) == false)
+        #expect(RewriteChunker.linksCorrection(previous: "Pour le lieu je dirais non, enfin non, plutôt ailleurs.", next: "Peut-être au jardin."))
+    }
+
+    @Test func uncertaintyAndNegationAreNeverDeletedByTheChunker() {
+        for text in ["I don't know if we can record a video, but maybe audio first.",
+                     "I don't know how difficult it is.", "It's not Thursday, it's Wednesday."] {
+            #expect(RewriteChunker.chunks(text).joined(separator: " ") == text)
+        }
+    }
 }
 
 struct IncrementalRewriterTests {
+    @Test func deadlineDoesNotWaitForAnUncooperativeProcessor() async throws {
+        let processor = UncooperativeRewriteProcessor()
+        defer { processor.release() }
+        let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
+        let text = "Keep every word in this sentence."
+        let result = try await rewriter.rewrite(text, maximumWait: .milliseconds(30))
+        #expect(result == text)
+        #expect(!processor.completed)
+    }
+
+    @Test func slowRewriteHasOneBudgetForAllRemainingChunks() async throws {
+        let processor = UncooperativeRewriteProcessor()
+        defer { processor.release() }
+        let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
+        let text = "This first sentence is comfortably long enough to stand alone. And the second sentence also needs to be preserved in the result."
+        let result = try await rewriter.rewrite(text, maximumWait: .milliseconds(30))
+        // Assert the deadline outcome, not scheduler speed on a busy runner.
+        #expect(result == text)
+        #expect(await rewriter.fallbackChunkCount == 2)
+    }
+
+    @Test func aCompletedPrefetchSurvivesAnExpiredDeadline() async throws {
+        let processor = RecordingProcessor()
+        let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
+        let text = "This first sentence is comfortably long enough to stand alone."
+        await rewriter.prefetch([text])
+        // Join the actor after the immediate processor has been scheduled.
+        for _ in 0..<100 where processor.completed.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        try await Task.sleep(for: .milliseconds(2))
+        #expect(try await rewriter.rewrite(text, maximumWait: .zero) == "[\(text)]")
+        #expect(await rewriter.fallbackChunkCount == 0)
+    }
+
     private let first = "This first sentence is comfortably long enough to stand alone."
     private let second = "And the second one is long enough to stand on its own too."
 
@@ -139,9 +236,72 @@ struct IncrementalRewriterTests {
         #expect(processor.modes == [.myVoicePro])
         #expect(processor.languages == ["fr"])
     }
+
+    @Test func correctionInvalidatesAPreviouslyClosedMemo() async throws {
+        let previous = "The meeting with the design team should be on Thursday at three."
+        let corrected = previous + " Actually, make that Wednesday at seven."
+        let processor = RecordingProcessor()
+        let rewriter = makeRewriter(processor)
+        await rewriter.prefetch([previous])
+        try await Task.sleep(for: .milliseconds(20))
+        let result = try await rewriter.rewrite(corrected)
+        #expect(result == "[\(corrected)]", "The old value must not survive as a separate memo")
+        #expect(processor.inputs == [previous, corrected])
+    }
+
+    @Test func aReopenedNonSpeculativeChunkIsCancelledDuringRecording() async throws {
+        let previous = "The meeting with the design team should be on Thursday at three."
+        let corrected = previous + " Actually, make that Wednesday at seven."
+        let following = "Please send the final agenda to Pierre before the end of the day."
+        let processor = RecordingProcessor(delay: 0.15)
+        let rewriter = makeRewriter(processor)
+        await rewriter.prefetch([previous])
+        try await Task.sleep(for: .milliseconds(20))
+        await rewriter.prefetch(RewriteChunker.closedChunks("\(corrected) \(following)"))
+        let result = try await rewriter.rewrite("\(corrected) \(following)")
+        #expect(!processor.completed.contains(previous))
+        #expect(result == "[\(corrected)] [\(following)]")
+        #expect(processor.maximumConcurrency == 1)
+    }
+
+    @Test func rawModeKeepsExactWhitespaceAndNeverPrefetches() async throws {
+        let processor = RecordingProcessor()
+        let rewriter = IncrementalRewriter(processor: processor, mode: .raw, dictionary: [], snippets: [], language: nil)
+        let text = "Send it to Paul.  Sorry, to Pierre.\n"
+        await rewriter.prefetch([text])
+        #expect(try await rewriter.rewrite(text) == text)
+        #expect(processor.inputs.isEmpty)
+    }
 }
 
 /// Wraps each chunk in brackets so joins are visible, and records what it saw.
+private final class UncooperativeRewriteProcessor: PostProcessor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private var continuation: CheckedContinuation<String, Never>?
+    var completed: Bool { lock.withLock { finished } }
+    func process(_ input: PostProcessingInput) async throws -> String {
+        await withCheckedContinuation { continuation in
+            let alreadyReleased = lock.withLock {
+                if finished { return true }
+                self.continuation = continuation
+                return false
+            }
+            if alreadyReleased { continuation.resume(returning: "late rewrite") }
+        }
+    }
+
+    func release() {
+        let pending = lock.withLock {
+            finished = true
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        pending?.resume(returning: "late rewrite")
+    }
+}
+
 final class RecordingProcessor: PostProcessor, @unchecked Sendable {
     private let lock = NSLock()
     private let delay: TimeInterval

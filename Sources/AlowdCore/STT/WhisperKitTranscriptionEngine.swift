@@ -114,7 +114,7 @@ public final class WhisperKitTranscriptionEngine: TranscriptionEngine, @unchecke
                 language: trusted ? resolved : nil
             )
         }
-        return TranscriptResult(text: decoded.text, confidence: 1.0, language: decoded.language)
+        return TranscriptResult(text: decoded.text, language: decoded.language)
     }
 
     private func decodingOptions(language: String?, detectLanguage: Bool) -> DecodingOptions {
