@@ -43,6 +43,7 @@ public final class DictationSessionRunner {
         let language: String?
         let translateToEnglish: Bool
         let modelVariant: String
+        let speechBackend: SpeechBackend
         let enableOllamaRewrite: Bool
         let ollamaBaseURL: URL
         let ollamaModel: String
@@ -52,6 +53,7 @@ public final class DictationSessionRunner {
             self.language = settings.language
             self.translateToEnglish = settings.translateToEnglish
             self.modelVariant = settings.modelVariant
+            self.speechBackend = settings.speechBackend
             self.enableOllamaRewrite = settings.enableOllamaRewrite
             self.ollamaBaseURL = settings.ollamaBaseURL
             self.ollamaModel = settings.ollamaModel
@@ -184,7 +186,7 @@ public final class DictationSessionRunner {
         return audioFile
     }
 
-    /// Starts rewriting the parts of the transcript that are already final,
+    /// Starts rewriting confirmed sentences or closed provisional chunks,
     /// so that stopping leaves only the last sentence for the model. When the
     /// speaker has paused, the unfinished last chunk is rewritten too, on the
     /// bet that they are about to stop; if they carry on instead, it is
@@ -195,8 +197,8 @@ public final class DictationSessionRunner {
               let rewriter = rewriter(for: inputs, language: update.language) else { return }
         let chunks = update.endsInSilence
             ? RewriteChunker.chunks(update.text)
-            : RewriteChunker.closedChunks(update.confirmedText)
-        guard !chunks.isEmpty else { return }
+            : RewriteChunker.closedChunks(update.rewritePrefetchText ?? update.confirmedText)
+        // An empty provisional snapshot must also cancel stale speculative work.
         Task { await rewriter.prefetch(chunks, speculative: update.endsInSilence) }
     }
 

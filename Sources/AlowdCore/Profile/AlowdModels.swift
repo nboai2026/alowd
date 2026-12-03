@@ -65,6 +65,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// WhisperKit model variant to transcribe with (for example "base",
     /// "small", or "large-v3-turbo").
     public var modelVariant: String
+    public var speechBackend: SpeechBackend
     /// How the dictation hotkey behaves: toggle or hold-to-dictate.
     public var hotkeyMode: HotkeyMode
     /// Keep history records for this many days; nil keeps them forever.
@@ -116,7 +117,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showOverlay: Bool = true,
         showInDock: Bool = true,
         autoLearnFromEdits: Bool = true,
-        appWritingModes: [String: WritingMode] = [:]
+        appWritingModes: [String: WritingMode] = [:],
+        speechBackend: SpeechBackend = .whisper
     ) {
         self.defaultMode = defaultMode
         self.dictationShortcut = dictationShortcut
@@ -129,6 +131,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.language = language
         self.translateToEnglish = translateToEnglish
         self.modelVariant = modelVariant
+        self.speechBackend = speechBackend
         self.hotkeyMode = hotkeyMode
         self.historyRetentionDays = historyRetentionDays
         self.showOverlay = showOverlay
@@ -149,6 +152,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case language
         case translateToEnglish
         case modelVariant
+        case speechBackend
         case hotkeyMode
         case historyRetentionDays
         case showOverlay
@@ -188,6 +192,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // dictation until they downloaded it.
         modelVariant = try container.decodeIfPresent(String.self, forKey: .modelVariant)
             ?? WhisperKitModelVariant.base.id
+        speechBackend = (try container.decodeIfPresent(String.self, forKey: .speechBackend)).flatMap(SpeechBackend.init(rawValue:)) ?? .whisper
         hotkeyMode = try container.decodeIfPresent(HotkeyMode.self, forKey: .hotkeyMode)
             ?? defaults.hotkeyMode
         historyRetentionDays = try container.decodeIfPresent(Int.self, forKey: .historyRetentionDays)

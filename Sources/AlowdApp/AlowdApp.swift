@@ -92,11 +92,11 @@ struct AlowdApp: App {
             Text(model.statusMessage)
             Text(model.modelStatusMessage)
                 .foregroundStyle(model.isModelReady ? Color.secondary : Color.orange)
-            Button(model.isInstallingModel ? model.modelInstallButtonTitle : "Install Recommended WhisperKit Model") {
+            Button(model.isInstallingModel ? model.modelInstallButtonTitle : "Install Selected Speech Model") {
                 model.installRecommendedModel()
             }
             .disabled(model.isInstallingModel || model.isBusy || model.isRecording || model.isModelReady)
-            Button("Check WhisperKit Model") {
+            Button("Check Speech Model") {
                 model.refreshModelStatus()
             }
             .disabled(model.isInstallingModel)
@@ -135,7 +135,7 @@ final class DictationMenuModel: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var isStarting = false
     @Published var statusMessage = "Ready"
-    @Published var modelStatusMessage = "Checking local WhisperKit model..."
+    @Published var modelStatusMessage = "Checking local speech model..."
     @Published var isModelReady = false
     @Published var isInstallingModel = false
     @Published private(set) var isPreparingModel = false
@@ -171,7 +171,6 @@ final class DictationMenuModel: ObservableObject {
     private let runner: DictationSessionRunner
     /// Cache for the live path's own engine, used only until the runner has a
     /// cached pipeline whose engine can be shared.
-    private var cachedLiveEngine: (key: LiveEngineCacheKey, engine: any LiveSampleTranscribing)?
     private var levelTask: Task<Void, Never>?
     /// Owns the delayed post-insertion field re-read + suggestion queueing;
     /// also exposes the pending-suggestions badge count for the menu.
@@ -534,12 +533,10 @@ final class DictationMenuModel: ObservableObject {
     }
 
     func refreshModelStatus() {
-        let status = WhisperKitModelManager.status(
-            in: modelRoot,
-            variant: WhisperKitModelVariant.named(modelVariant)
-        )
+        guard let settings = try? profileStore.loadSettings() else { return }
+        let status = SpeechEngineFactory.status(settings: settings)
         isModelReady = status.isReady
-        modelStatusMessage = status.message
+        modelStatusMessage = settings.speechBackendFallbackReason ?? status.message
         if status.isReady {
             prepareSpeechModelIfNeeded()
         } else {
@@ -552,7 +549,7 @@ final class DictationMenuModel: ObservableObject {
     private func prepareSpeechModelIfNeeded() {
         guard let settings = try? profileStore.loadSettings() else { return }
         let key = LiveEngineCacheKey(profileDirectory: settings.profileDirectory, language: settings.language,
-            translateToEnglish: settings.translateToEnglish, modelVariant: settings.modelVariant)
+            translateToEnglish: settings.translateToEnglish, modelVariant: settings.modelVariant, speechBackend: settings.speechBackend)
         if speechWarmKey == key {
             if isPreparingModel { modelStatusMessage = "Installed · preparing speech model…" }
             return
@@ -567,7 +564,7 @@ final class DictationMenuModel: ObservableObject {
                 _ = try await runner.prepareLiveSampleTranscriber()
                 guard !Task.isCancelled else { return }
                 isPreparingModel = false
-                modelStatusMessage = "Speech model ready."
+                modelStatusMessage = settings.speechBackendFallbackReason ?? "Speech model ready · \(settings.effectiveSpeechBackend.displayName)."
             } catch {
                 guard !Task.isCancelled else { return }
                 isPreparingModel = false
@@ -582,15 +579,21 @@ final class DictationMenuModel: ObservableObject {
         guard !isInstallingModel else { return }
         isInstallingModel = true
         modelInstallProgress = nil
+        guard let settings = try? profileStore.loadSettings() else { isInstallingModel = false; return }
         let variant = WhisperKitModelVariant.named(modelVariant)
         modelStatusMessage = "Downloading the \(variant.displayName) WhisperKit model..."
 
         let root = modelRoot
         Task {
             do {
-                _ = try await WhisperKitModelManager.install(variant: variant, in: root) { [weak self] progress in
-                    Task { @MainActor [weak self] in
-                        self?.modelInstallProgress = progress
+                if settings.effectiveSpeechBackend == .parakeetUltra {
+                    modelStatusMessage = "Downloading Parakeet Ultra (about 615 MB)…"
+                    try await SpeechEngineFactory.installParakeet(profileRoot: settings.profileDirectory)
+                } else {
+                    _ = try await WhisperKitModelManager.install(variant: variant, in: root) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.modelInstallProgress = progress
+                        }
                     }
                 }
                 refreshModelStatus()
@@ -713,8 +716,8 @@ final class DictationMenuModel: ObservableObject {
     }
 
     var modelInstallButtonTitle: String {
-        guard let modelInstallProgress else { return "Installing WhisperKit Model..." }
-        return "Installing WhisperKit Model (\(Int(modelInstallProgress * 100))%)"
+        guard let modelInstallProgress else { return "Installing Speech Model..." }
+        return "Installing Speech Model (\(Int(modelInstallProgress * 100))%)"
     }
 
     // MARK: - Live partials support
@@ -744,63 +747,16 @@ final class DictationMenuModel: ObservableObject {
         let language: String?
         let translateToEnglish: Bool
         let modelVariant: String
+        let speechBackend: SpeechBackend
     }
 
-    /// Prefers the runner's already-loaded WhisperKit engine; otherwise loads
-    /// (and caches) a live-only engine from the same model folder.
     private func liveTranscriptionEngine() async throws -> any LiveSampleTranscribing {
-        // Always ask the runner rather than reading its cache directly: it
-        // re-checks the cached pipeline against current settings, so changing
-        // language or translation mid-session rebuilds instead of leaving live
-        // partials on the engine the previous settings built. It also means the
-        // first recording of a launch shares the runner's engine instead of
-        // loading a second WhisperKit that would stay resident alongside it.
-        if let prepared = try? await runner.prepareLiveSampleTranscriber() {
-            return prepared
-        }
-        let settings = try profileStore.loadSettings()
-        let key = LiveEngineCacheKey(
-            profileDirectory: settings.profileDirectory,
-            language: settings.language,
-            translateToEnglish: settings.translateToEnglish,
-            modelVariant: settings.modelVariant
-        )
-        if let cachedLiveEngine, cachedLiveEngine.key == key {
-            return cachedLiveEngine.engine
-        }
-
-        let modelRoot = AlowdPaths.whisperKitModelRoot(profileRoot: settings.profileDirectory)
-        let variant = WhisperKitModelVariant.named(settings.modelVariant)
-        let modelStatus = WhisperKitModelManager.status(in: modelRoot, variant: variant)
-        guard let modelDirectory = modelStatus.modelFolder else {
-            throw AlowdAppError(modelStatus.message)
-        }
-        let engine = try await WhisperKitTranscriptionEngine(
-            modelPath: modelDirectory,
-            modelRoot: modelRoot,
-            language: settings.language,
-            translateToEnglish: settings.translateToEnglish
-        )
-        cachedLiveEngine = (key, engine)
+        guard let engine = try await runner.prepareLiveSampleTranscriber() else { throw AlowdAppError("Live transcription is unavailable.") }
         return engine
     }
 
     private static func makePipeline(settings: AppSettings) async throws -> DictationPipeline {
-        let modelRoot = AlowdPaths.whisperKitModelRoot(profileRoot: settings.profileDirectory)
-        let variant = WhisperKitModelVariant.named(settings.modelVariant)
-        let modelStatus = WhisperKitModelManager.status(in: modelRoot, variant: variant)
-        guard let modelDirectory = modelStatus.modelFolder else {
-            throw AlowdAppError(
-                "\(modelStatus.message) Install it from Alowd's Settings window, then retry."
-            )
-        }
-
-        let engine = try await WhisperKitTranscriptionEngine(
-            modelPath: modelDirectory,
-            modelRoot: modelRoot,
-            language: settings.language,
-            translateToEnglish: settings.translateToEnglish
-        )
+        let engine = try await SpeechEngineFactory.make(settings: settings)
         let fallback = RuleBasedPostProcessor()
         let processor: PostProcessor = settings.enableOllamaRewrite
             ? OllamaPostProcessor(

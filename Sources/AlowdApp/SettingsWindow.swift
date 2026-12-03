@@ -37,6 +37,7 @@ final class SettingsWindowModel: ObservableObject {
     @Published var applications: [ApplicationOption] = []
 
     // Model section
+    @Published var parakeetInstalled = false
     @Published var variantStates: [String: WhisperKitModelStatus] = [:]
     @Published var installingVariantID: String?
     @Published var installProgress: Double?
@@ -142,6 +143,11 @@ final class SettingsWindowModel: ObservableObject {
             states[variant.id] = WhisperKitModelManager.status(in: modelRoot, variant: variant)
         }
         variantStates = states
+        var probe = settings
+        probe.speechBackend = .parakeetUltra
+        probe.translateToEnglish = false
+        probe.language = nil
+        parakeetInstalled = SpeechBackend.parakeetAvailable && SpeechEngineFactory.status(settings: probe).isReady
     }
 
     func install(_ variant: WhisperKitModelVariant) {
@@ -164,6 +170,22 @@ final class SettingsWindowModel: ObservableObject {
             installingVariantID = nil
             installProgress = nil
             refreshVariantStates()
+            NotificationCenter.default.post(name: .alowdSettingsChanged, object: self)
+        }
+    }
+
+    func installParakeet() {
+        guard installingVariantID == nil else { return }
+        installingVariantID = "parakeet_ultra"
+        let root = settings.profileDirectory
+        Task {
+            do {
+                try await SpeechEngineFactory.installParakeet(profileRoot: root)
+                errorMessage = nil
+            } catch { errorMessage = "Parakeet install failed: \(error.localizedDescription)" }
+            installingVariantID = nil
+            refreshVariantStates()
+            NotificationCenter.default.post(name: .alowdSettingsChanged, object: self)
         }
     }
 
@@ -267,7 +289,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var setupSection: some View {
-        let installed = model.variantStates[model.settings.modelVariant]?.isReady == true
+        let installed = SpeechEngineFactory.status(settings: model.settings).isReady
         if !model.microphoneGranted || !model.accessibilityGranted || !installed {
             Section("Set up dictation") {
                 Label("1. Allow microphone access", systemImage: model.microphoneGranted ? "checkmark.circle.fill" : "circle")
@@ -282,18 +304,46 @@ struct SettingsView: View {
     }
 
     private var modelSection: some View {
-        Section("Model") {
-            Picker("Transcription model", selection: Binding(
-                get: { model.settings.modelVariant },
-                set: { newValue in model.save { $0.modelVariant = newValue } }
+        Section("Speech engine") {
+            Picker("Speech engine", selection: Binding(
+                get: { model.settings.speechBackend },
+                set: { value in model.save { $0.speechBackend = value } }
             )) {
-                ForEach(WhisperKitModelVariant.supported) { variant in
-                    Text(variant.displayName).tag(variant.id)
+                Text("Whisper").tag(SpeechBackend.whisper)
+                if SpeechBackend.parakeetAvailable {
+                    Text("Parakeet Ultra").tag(SpeechBackend.parakeetUltra)
                 }
             }
+            if model.settings.speechBackend == .parakeetUltra {
+                Text("Fast local transcription in 25 European languages. Language handling is automatic. Whisper remains available for translation and other languages.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let reason = model.settings.speechBackendFallbackReason {
+                    Label(reason, systemImage: "info.circle").font(.caption)
+                }
+                HStack {
+                    Label(model.parakeetInstalled ? "Parakeet Ultra installed" : "Parakeet Ultra · about 615 MB", systemImage: model.parakeetInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
+                    Spacer()
+                    if model.installingVariantID == "parakeet_ultra" {
+                        ProgressView().controlSize(.small)
+                    } else if !model.parakeetInstalled {
+                        Button("Install Parakeet Ultra") { model.installParakeet() }
+                            .disabled(model.installingVariantID != nil)
+                    }
+                }
+            }
+            if model.settings.effectiveSpeechBackend == .whisper {
+                Picker("Transcription model", selection: Binding(
+                    get: { model.settings.modelVariant },
+                    set: { newValue in model.save { $0.modelVariant = newValue } }
+                )) {
+                    ForEach(WhisperKitModelVariant.supported) { variant in
+                        Text(variant.displayName).tag(variant.id)
+                    }
+                }
 
-            ForEach(WhisperKitModelVariant.supported) { variant in
-                variantRow(variant)
+                ForEach(WhisperKitModelVariant.supported) { variant in
+                    variantRow(variant)
+                }
             }
         }
     }
@@ -334,6 +384,10 @@ struct SettingsView: View {
                 ForEach(SpokenLanguage.supported) { language in
                     Text(language.displayName).tag(language.code)
                 }
+            }
+            if model.settings.speechBackend == .parakeetUltra {
+                Text("Parakeet handles languages automatically. The language selection configures Whisper when translation or an unsupported language requires it.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Toggle("Translate to English", isOn: Binding(
                 get: { model.settings.translateToEnglish },

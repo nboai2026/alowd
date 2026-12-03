@@ -6,9 +6,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 APP_DIR="$DIST_DIR/Alowd.app"
-VERSION="0.3.0"
+VERSION="0.4.0"
 SOURCE_REVISION="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
-if [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- Sources Package.swift Package.resolved Scripts/package-app.sh)" ]]; then
+if [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- Sources Package.swift Package@swift-6.2.swift Package.resolved Scripts/package-app.sh ThirdPartyNotices)" ]]; then
     SOURCE_REVISION="$SOURCE_REVISION-dirty"
 fi
 
@@ -27,6 +27,7 @@ echo "==> Assembling $APP_DIR"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Alowd"
+cp -R "$REPO_ROOT/ThirdPartyNotices" "$APP_DIR/Contents/Resources/ThirdPartyNotices"
 
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

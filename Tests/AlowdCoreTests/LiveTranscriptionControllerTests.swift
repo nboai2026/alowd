@@ -107,6 +107,33 @@ struct LiveTranscriptionControllerTests {
         )
     }
 
+    @Test func snapshotsRemainProvisionalAndRestartWithFreshAudio() async throws {
+        let source = FakeLiveAudioSource()
+        let transcriber = FakeSegmentTranscriber(usesWholeRecordingSnapshots: true) { samples in
+            [.init(text: samples.count < 48_000 ? "Send thirteen invoices." : "Send thirty invoices. Thanks.", startSample: 0, endSample: samples.count)]
+        }
+        let controller = makeController(source: source, transcriber: transcriber)
+        let updates = Collector<StreamingTranscriptUpdate>()
+        controller.start(onPartial: { _ in }, onUpdate: { updates.append($0) })
+        source.push(samples: speech)
+        try await waitUntil("snapshot arrives") { !updates.values.isEmpty }
+        #expect(updates.values.last?.confirmedText == "")
+        #expect(updates.values.last?.rewritePrefetchText == "Send thirteen invoices.")
+        source.push(samples: [Float](repeating: 0.3, count: 16_000))
+        try await waitUntil("replacement arrives") { updates.values.count >= 2 }
+        #expect(updates.values.last?.text == "Send thirty invoices. Thanks.")
+        #expect(transcriber.receivedCounts.prefix(2) == [32_000, 48_000])
+        let final = await controller.finish()
+        #expect(final?.text == "Send thirty invoices. Thanks.")
+        controller.stop()
+        controller.start(onPartial: { _ in }, onUpdate: { _ in })
+        source.push(samples: speech)
+        let restarted = await controller.finish()
+        #expect(restarted?.text == "Send thirteen invoices.")
+        #expect(transcriber.receivedCounts.last == 32_000)
+        controller.stop()
+    }
+
     @Test func streamsPartialsAsTheRecordingArrives() async throws {
         let source = FakeLiveAudioSource()
         let transcriber = scriptedTranscriber()
@@ -332,11 +359,13 @@ final class FakeLiveAudioSource: LiveAudioSource, @unchecked Sendable {
 /// records how much audio that was.
 final class FakeSegmentTranscriber: LiveSampleTranscribing, @unchecked Sendable {
     private let lock = NSLock()
+    let usesWholeRecordingSnapshots: Bool
     private let respond: @Sendable ([Float]) throws -> [TimedSegment]
     private var remainingFailures: Int
     private var _receivedCounts: [Int] = []
 
-    init(failuresBeforeSuccess: Int = 0, respond: @escaping @Sendable ([Float]) throws -> [TimedSegment]) {
+    init(failuresBeforeSuccess: Int = 0, usesWholeRecordingSnapshots: Bool = false, respond: @escaping @Sendable ([Float]) throws -> [TimedSegment]) {
+        self.usesWholeRecordingSnapshots = usesWholeRecordingSnapshots
         self.remainingFailures = failuresBeforeSuccess
         self.respond = respond
     }

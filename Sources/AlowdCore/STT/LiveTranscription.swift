@@ -30,6 +30,7 @@ public struct SegmentedTranscript: Equatable, Sendable {
 /// A transcription engine that can decode raw 16kHz mono Float samples into
 /// timed segments, which is what streaming transcription feeds it.
 public protocol LiveSampleTranscribing: Sendable {
+    var usesWholeRecordingSnapshots: Bool { get }
     /// - Parameters:
     ///   - languageHint: the language this session already resolved, if any.
     ///   - shouldContinue: polled while decoding; once it returns false the
@@ -39,6 +40,10 @@ public protocol LiveSampleTranscribing: Sendable {
         languageHint: String?,
         shouldContinue: @escaping @Sendable () -> Bool
     ) async throws -> SegmentedTranscript
+}
+
+public extension LiveSampleTranscribing {
+    var usesWholeRecordingSnapshots: Bool { false }
 }
 
 /// The transcript streaming had finished by the time recording stopped.
@@ -63,7 +68,11 @@ public struct StreamingTranscriptUpdate: Equatable, Sendable {
     public var endsInSilence: Bool
     public var language: String?
 
-    public init(confirmedText: String, text: String, endsInSilence: Bool, language: String?) {
+    /// Full provisional snapshot for speculative cleanup, never immutable text.
+    public var rewritePrefetchText: String?
+
+    public init(confirmedText: String, text: String, endsInSilence: Bool, language: String?, rewritePrefetchText: String? = nil) {
+        self.rewritePrefetchText = rewritePrefetchText
         self.confirmedText = confirmedText
         self.text = text
         self.endsInSilence = endsInSilence
@@ -315,7 +324,8 @@ public final class LiveTranscriptionController: LiveTranscriptionControlling {
             confirmedText: state.confirmedText,
             text: text,
             endsInSilence: endsInSilence,
-            language: language
+            language: language,
+            rewritePrefetchText: engine?.usesWholeRecordingSnapshots == true ? text : nil
         ))
     }
 
