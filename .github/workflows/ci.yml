@@ -7,14 +7,15 @@ on:
 
 jobs:
   build-and-test:
+    # The package requires Swift tools 6.0+; select a compatible Xcode explicitly.
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Cache SwiftPM
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .build

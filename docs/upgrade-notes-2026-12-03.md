@@ -35,7 +35,7 @@ Implements the first release of upgrades from the [3 December audit](app-audit-2
 - Local CI configuration uses the supported macOS 26 image and explicitly selects Xcode 26.6, consistent with the [runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md). Cache keys include architecture and Xcode version. CI also packages the release app, lints its plist and verifies signing.
 - Packaging produces version 0.3.0 and embeds the source revision, including a dirty marker for uncommitted source.
 - This is still an ad-hoc signed local build. Developer ID signing, notarization and automatic updates are separate release tasks. Rebuilding may require renewing Accessibility permission as described in the README.
-- No GitHub push, PR merge, or installation into Applications is part of this local delivery. Remote checks cannot be called green until the changes run on GitHub.
+- GitHub checks must pass for the release PR before merging. Local packaging does not install the app into Applications; installing and launching it is a separate step.
 
 ## Validation
 
