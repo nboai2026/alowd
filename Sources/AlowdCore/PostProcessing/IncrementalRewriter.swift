@@ -103,11 +103,14 @@ public actor IncrementalRewriter {
     private let snippets: [Snippet]
     private let language: String?
     private var rewrites: [String: Task<String, Error>] = [:]
+    private var completed: [String: String] = [:]
+    public private(set) var fallbackChunkCount = 0
     private var queueTail: Task<Void, Never>?
     /// Set once the final rewrite starts. From then on a prefetch still in
     /// flight from recording must not cancel anything: the final rewrite may
     /// be awaiting exactly the chunk it would cancel.
     private var isFinishing = false
+    private var isCancelled = false
 
     public init(
         processor: PostProcessor,
@@ -129,7 +132,7 @@ public actor IncrementalRewriter {
     /// remains source-compatible with callers, but closed chunks can now also
     /// reopen, so both kinds of stale request must be invalidated identically.
     public func prefetch(_ chunks: [String], speculative _: Bool = false) {
-        guard !isFinishing, mode != .raw else { return }
+        guard !isFinishing, !isCancelled, mode != .raw else { return }
         let wanted = Set(chunks)
         // A correction can reopen even a non-speculative chunk. Cancel its
         // stale request immediately rather than leave it ahead of the repair
@@ -144,8 +147,12 @@ public actor IncrementalRewriter {
 
     /// The rewrite of the whole `text`: reuses every chunk already rewritten
     /// or in progress and requests only the rest.
-    public func rewrite(_ text: String) async throws -> String {
+    public func rewrite(_ text: String, maximumWait: Duration = .seconds(2)) async throws -> String {
+        guard !isCancelled else { throw CancellationError() }
         guard mode != .raw else { return text }
+        defer { if Task.isCancelled { cancel() } }
+        let deadline = ContinuousClock.now.advanced(by: maximumWait)
+        fallbackChunkCount = 0
         let chunks = RewriteChunker.chunks(text)
         // Speculation on text that did not survive (the speaker paused, then
         // carried on) must not hold up the chunks that are actually needed.
@@ -158,20 +165,84 @@ public actor IncrementalRewriter {
         isFinishing = true
         var parts: [String] = []
         for chunk in chunks {
+            try Task.checkCancellation()
+            guard !isCancelled else { throw CancellationError() }
+            if let ready = completed[chunk] {
+                parts.append(ready)
+                continue
+            }
             guard let task = rewrites[chunk] else { continue }
             do {
-                parts.append(try await task.value)
+                if let rewritten = try await Self.value(of: task, before: deadline) {
+                    parts.append(rewritten)
+                } else {
+                    parts.append(try await fallback(for: chunk))
+                }
             } catch where !Task.isCancelled {
+                guard !isCancelled else { throw CancellationError() }
                 // The chunk's own request was cancelled or failed; the
                 // dictation itself was not, and must not be lost for it.
                 // Retried through the queue, which keeps requests one at a time.
-                rewrites[chunk] = nil
-                enqueue(chunk)
-                guard let retry = rewrites[chunk] else { continue }
-                parts.append(try await retry.value)
+                if ContinuousClock.now < deadline {
+                    rewrites[chunk] = nil
+                    enqueue(chunk)
+                    if let retry = rewrites[chunk], let rewritten = try await Self.value(of: retry, before: deadline) {
+                        parts.append(rewritten)
+                        continue
+                    }
+                }
+                parts.append(try await fallback(for: chunk))
             }
         }
+        try Task.checkCancellation()
         return parts.joined(separator: " ")
+    }
+
+    public func cancel() {
+        isCancelled = true
+        for task in rewrites.values { task.cancel() }
+        queueTail?.cancel()
+        rewrites.removeAll()
+        completed.removeAll()
+    }
+
+    private func fallback(for chunk: String) async throws -> String {
+        fallbackChunkCount += 1
+        return try await RuleBasedPostProcessor().process(input(for: chunk))
+    }
+
+    /// AsyncStream lets the deadline release the caller even if a third-party
+    /// processor does not cooperate with cancellation. A task group would wait
+    /// for that processor before leaving its scope and defeat the deadline.
+    private static func value(of task: Task<String, Error>, before deadline: ContinuousClock.Instant) async throws -> String? {
+        guard ContinuousClock.now < deadline else {
+            task.cancel()
+            try Task.checkCancellation()
+            return nil
+        }
+        let (stream, continuation) = AsyncStream<Result<String, Error>>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let waiter = Task {
+            do { continuation.yield(.success(try await task.value)) }
+            catch { continuation.yield(.failure(error)) }
+            continuation.finish()
+        }
+        let timer = Task {
+            do { try await ContinuousClock().sleep(until: deadline) }
+            catch { return }
+            continuation.finish()
+        }
+        defer {
+            waiter.cancel()
+            timer.cancel()
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = await iterator.next() else {
+            task.cancel()
+            try Task.checkCancellation()
+            return nil
+        }
+        return try result.get()
     }
 
     private func input(for chunk: String) -> PostProcessingInput {
@@ -185,7 +256,10 @@ public actor IncrementalRewriter {
         let task = Task { () throws -> String in
             await previous?.value
             try Task.checkCancellation()
-            return try await processor.process(input)
+            let result = try await processor.process(input)
+            try Task.checkCancellation()
+            completed[chunk] = result
+            return result
         }
         rewrites[chunk] = task
         queueTail = Task { _ = try? await task.value }

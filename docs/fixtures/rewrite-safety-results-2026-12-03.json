@@ -1,0 +1,16 @@
+{
+  "evaluations": 240,
+  "cases": 8,
+  "runs": 10,
+  "modes": [
+    "my_voice_casual",
+    "my_voice_pro",
+    "prompt"
+  ],
+  "content_check_failures": [],
+  "model_fallback_chunks": 0,
+  "request_failures": 0,
+  "rewrite_seconds_median": 1.091881667,
+  "rewrite_seconds_max": 1.926007625,
+  "boundary": "synthetic rewrite-only; deadline fallback not separately counted by this harness; not speech accuracy"
+}

@@ -66,7 +66,7 @@ public final class OllamaPostProcessor: PostProcessor {
 
     public func process(_ input: PostProcessingInput) async throws -> String {
         if input.mode == .raw {
-            return input.rawText
+            return TextPersonalization.applyDictionary(input.rawText, dictionary: input.dictionary)
         }
 
         // Nothing was decoded — a hotkey tapped by accident, or silence. A chat
@@ -83,19 +83,32 @@ public final class OllamaPostProcessor: PostProcessor {
             return try await fallback.process(input)
         }
 
+        let corrected = TextPersonalization.applyDictionary(input.rawText, dictionary: input.dictionary)
+        let prepared = TextPersonalization.Prepared(corrected, snippets: input.snippets)
+        var rewriteInput = input
+        rewriteInput.rawText = prepared.text
+        let integritySource = input.mode == .prompt
+            ? RuleBasedPostProcessor.normalizePathSpeech(prepared.text) : prepared.text
         do {
+            try Task.checkCancellation()
             let rewritten = try await client
-                .generate(prompt: buildPrompt(input), config: config)
+                .generate(prompt: buildPrompt(rewriteInput), config: config)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            try Task.checkCancellation()
             // Second line of defence for the same failure, which is stochastic
             // and so still possible below the length limit.
-            guard !Self.composedADocument(from: input.rawText, into: rewritten),
-                  !Self.answeredInsteadOfRewriting(input.rawText, with: rewritten),
-                  !Self.droppedUnrelatedSentence(from: input.rawText, into: rewritten) else {
+            guard RewriteIntegrity.accepts(source: integritySource, output: rewritten),
+                  !Self.composedADocument(from: prepared.text, into: rewritten),
+                  !Self.answeredInsteadOfRewriting(prepared.text, with: rewritten),
+                  !Self.droppedUnrelatedSentence(from: prepared.text, into: rewritten),
+                  let restored = prepared.restore(TextPersonalization.restoreDictionaryCasing(
+                    Self.replacingEmDashes(in: rewritten), dictionary: input.dictionary
+                  )) else {
                 return try await fallback.process(input)
             }
-            return Self.replacingEmDashes(in: rewritten)
+            return restored
         } catch {
+            try Task.checkCancellation()
             return try await fallback.process(input)
         }
     }
@@ -318,6 +331,7 @@ public final class OllamaPostProcessor: PostProcessor {
         // treating someone else's mistake as a false start.
         return """
         You are a local text rewrite engine. Return only the final text.
+        Preserve ALOWDSNIPPET tokens exactly; they stand for verbatim user snippets.
         Mode: \(input.mode.rawValue)
         Instruction: \(modeInstruction)
         Remove fillers in every rewrite mode. Resolve the speaker's own self-corrections \

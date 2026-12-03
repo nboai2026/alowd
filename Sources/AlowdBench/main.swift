@@ -63,6 +63,13 @@ func time<T>(_ body: () async throws -> T) async rethrows -> (T, Double) {
 }
 func f(_ x: Double) -> String { String(format: "%.2f", x) }
 
+// The E2E path owns its shared engine; do not first load a second analysis
+// instance and distort memory/initialization measurements.
+if env["ALOWD_BENCH_E2E"] != nil {
+    try await endToEnd(paths: Array(CommandLine.arguments.dropFirst()))
+    exit(0)
+}
+
 let (kit, loadSeconds) = try await time {
     try await WhisperKit(WhisperKitConfig(
         modelFolder: folder.path, tokenizerFolder: modelRoot, computeOptions: compute,
@@ -81,11 +88,6 @@ _ = try await kit.transcribe(audioArray: [Float](repeating: 0, count: 16_000), d
 func breakdown(_ results: [TranscriptionResult]) -> String {
     guard let t = results.first?.timings else { return "" }
     return "enc \(f(t.encoding))s/\(Int(t.totalEncodingRuns)) runs, decode loop \(f(t.decodingLoop))s (predict \(f(t.decodingPredictions))s) \(Int(t.totalDecodingLoops)) tok, \(String(format: "%.0f", t.tokensPerSecond)) tok/s, fallbacks \(Int(t.totalDecodingFallbacks))"
-}
-
-if env["ALOWD_BENCH_E2E"] != nil {
-    try await endToEnd(paths: Array(CommandLine.arguments.dropFirst()))
-    exit(0)
 }
 
 for path in CommandLine.arguments.dropFirst() {
@@ -143,10 +145,11 @@ func endToEnd(paths: [String]) async throws {
     let engine = try await WhisperKitTranscriptionEngine(
         modelPath: folder, modelRoot: modelRoot, language: settings.language, translateToEnglish: settings.translateToEnglish
     )
+    let fallback = BenchmarkFallback()
     let ollama = OllamaPostProcessor(
         config: OllamaConfig(baseURL: settings.ollamaBaseURL, model: rewriteModel),
         client: URLSessionOllamaHTTPClient(),
-        fallback: RuleBasedPostProcessor()
+        fallback: fallback
     )
     let dictionary: [DictionaryTerm] = env["ALOWD_BENCH_SYNTHETIC"] == "1"
         ? [] : (try? ProfileStore().loadDictionary()) ?? []
@@ -172,6 +175,7 @@ func endToEnd(paths: [String]) async throws {
             print("  before: \(f(baselineDone.timeIntervalSince(baselineStart)))s after stop  (decode \(f(baselineDecoded.timeIntervalSince(baselineStart)))s + rewrite \(f(baselineDone.timeIntervalSince(baselineDecoded)))s)")
 
             for pause in pauses {
+                let fallbacksBefore = fallback.count
                 let source = ReplaySource()
                 let tracedEngine = TracingEngine(inner: engine, trace: env["ALOWD_BENCH_TRACE"] != nil)
                 let controller = LiveTranscriptionController(source: source, engineProvider: { tracedEngine })
@@ -209,6 +213,8 @@ func endToEnd(paths: [String]) async throws {
                 }
                 let transcribed = Date()
                 let final = try await rewriter.rewrite(streamed.text)
+                let deadlineFallbacks = await rewriter.fallbackChunkCount
+                let modelFallbacks = fallback.count - fallbacksBefore
                 let done = Date()
                 controller.stop()
                 if env["ALOWD_BENCH_JSON"] == "1" {
@@ -217,14 +223,27 @@ func endToEnd(paths: [String]) async throws {
                         "pause": pause, "audio_seconds": Double(samples.count) / 16_000,
                         "stop_seconds": done.timeIntervalSince(stop),
                         "raw": streamed.text, "output": final,
+                        "model_fallback_chunks": modelFallbacks,
+                        "deadline_fallback_chunks": deadlineFallbacks,
                         "variant": env["ALOWD_BENCH_VARIANT"] ?? "candidate"
                     ])
                 }
                 print("  after  (stop \(pause == 0 ? "on the last word" : "\(pause)s after it")): \(f(done.timeIntervalSince(stop)))s after stop  (tail \(f(transcribed.timeIntervalSince(stop)))s + rewrite \(f(done.timeIntervalSince(transcribed)))s)  WER vs batch \(String(format: "%.1f", wordErrorRate(reference: batch.text, hypothesis: streamed.text) * 100))%")
+                print("    fallback chunks: model \(modelFallbacks), deadline \(deadlineFallbacks); excludes actual paste")
                 if env["ALOWD_BENCH_TRACE"] != nil { traced.report() }
                 if pause > 0, env["ALOWD_BENCH_SHOW"] != nil { print("    \(final.prefix(300))") }
             }
         }
+    }
+}
+
+final class BenchmarkFallback: PostProcessor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var total = 0
+    var count: Int { lock.withLock { total } }
+    func process(_ input: PostProcessingInput) async throws -> String {
+        lock.withLock { total += 1 }
+        return try await RuleBasedPostProcessor().process(input)
     }
 }
 

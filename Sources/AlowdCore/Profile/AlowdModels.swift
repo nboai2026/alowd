@@ -5,6 +5,15 @@ public enum WritingMode: String, Codable, CaseIterable, Sendable {
     case myVoiceCasual = "my_voice_casual"
     case myVoicePro = "my_voice_pro"
     case prompt
+
+    public var displayName: String {
+        switch self {
+        case .raw: "Raw"
+        case .myVoiceCasual: "Casual"
+        case .myVoicePro: "Professional"
+        case .prompt: "Prompt"
+        }
+    }
 }
 
 public enum DictationShortcut: String, Codable, CaseIterable, Sendable {
@@ -68,6 +77,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// After an insertion, re-read the target field via Accessibility and turn
     /// the user's manual corrections into dictionary suggestions.
     public var autoLearnFromEdits: Bool
+    /// Bundle ID to writing mode; no field content or browser history is read.
+    public var appWritingModes: [String: WritingMode]
 
     public static let `default` = AppSettings(
         defaultMode: .myVoiceCasual,
@@ -104,7 +115,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         historyRetentionDays: Int? = nil,
         showOverlay: Bool = true,
         showInDock: Bool = true,
-        autoLearnFromEdits: Bool = true
+        autoLearnFromEdits: Bool = true,
+        appWritingModes: [String: WritingMode] = [:]
     ) {
         self.defaultMode = defaultMode
         self.dictationShortcut = dictationShortcut
@@ -122,6 +134,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showOverlay = showOverlay
         self.showInDock = showInDock
         self.autoLearnFromEdits = autoLearnFromEdits
+        self.appWritingModes = appWritingModes
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -141,6 +154,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case showOverlay
         case showInDock
         case autoLearnFromEdits
+        case appWritingModes
     }
 
     public init(from decoder: Decoder) throws {
@@ -184,6 +198,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             ?? defaults.showInDock
         autoLearnFromEdits = try container.decodeIfPresent(Bool.self, forKey: .autoLearnFromEdits)
             ?? defaults.autoLearnFromEdits
+        appWritingModes = try container.decodeIfPresent([String: WritingMode].self, forKey: .appWritingModes) ?? [:]
     }
 }
 

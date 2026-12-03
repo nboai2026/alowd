@@ -14,6 +14,7 @@ public enum TextInserterError: Error, LocalizedError, Equatable {
     case accessibilityNotGranted
     case secureInputActive
     case pasteEventCreationFailed
+    case destinationChanged
 
     public var errorDescription: String? {
         switch self {
@@ -26,6 +27,8 @@ public enum TextInserterError: Error, LocalizedError, Equatable {
             "A secure input field (such as a password field) is active, so Alowd could not paste the text."
         case .pasteEventCreationFailed:
             "macOS refused to create the synthetic paste keystroke, so Alowd could not paste the text."
+        case .destinationChanged:
+            "The destination changed while Alowd was working. Your text was kept instead of pasting into a different field."
         }
     }
 }

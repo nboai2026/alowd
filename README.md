@@ -22,12 +22,14 @@ Alowd is free, open source, and fully offline — and it still does the thing th
 ## Features
 
 - **Dictate anywhere** — a global hotkey inserts text into whichever app has focus. Toggle mode or hold-to-talk.
-- **Fast** — transcription and cleanup run while you are still speaking, so text usually lands within a second or two of stopping, however long you talked.
+- **Streaming transcription and cleanup** — work starts while you speak. Remaining incremental cleanup has a two-second budget after transcription finishes, with conservative cleanup for unfinished chunks.
 - **Live overlay** — a floating pill shows input levels and a live partial transcript while you speak, so you always know it is listening.
 - **Learns your vocabulary** — after inserting, Alowd checks whether you corrected a word, and offers to remember it. Names, jargon, file paths, product names. Every suggestion is reviewed by you before it is kept.
 - **Personal dictionary** — add words and phrases by hand, define misspelling → correction rules, import/export CSV.
-- **History dashboard** — every dictation, grouped by day, searchable, with word count and streak stats. Nothing you dictate is ever lost, even if pasting fails.
+- **History and recovery** — searchable dictations grouped by day, with word count and streak stats. If the destination changes, Alowd keeps your result instead of pasting into another field. Copy Last Result also works when saving History fails; storage errors stay visible.
 - **Writing modes** — raw, casual, professional, or agent-prompt (which preserves paths, commands, and identifiers verbatim).
+- **Per-app writing styles** — choose a default style for each app in Settings → Writing profiles. The style is chosen when recording starts, without reading screen content.
+- **Consistent personal rules** — explicit dictionary corrections apply with Ollama on or off, including Raw mode. Other modes expand snippets verbatim, protecting their formatting and code from cleanup.
 - **Any language** — Whisper is multilingual. English, French, Spanish, Portuguese and German are in the picker (auto-detect too); dictate in your language and get it back, or have it translate to English as you speak. Auto-detect can misjudge short or noisy clips — pick the language explicitly if you always speak the same one.
 - **Model picker** — Large v3 Turbo by default (most accurate), down to `base` for older Macs.
 - **Optional local rewrite** — if you run [Ollama](https://ollama.com), Alowd can clean up transcripts with a local LLM. Localhost only; falls back instantly if it is slow or unavailable.
@@ -44,7 +46,7 @@ Scripts/package-app.sh
 
 Drag `dist/Alowd.app` to `/Applications` and launch it. Alowd lives in your menu bar; the default hotkey is `Control` + `Option` + `Space`.
 
-On first launch, pick **Install Recommended WhisperKit Model** from the menu and wait for the status to say it is ready. It downloads Large v3 Turbo (about 1.6 GB) from `huggingface.co`, once. That is the only network request Alowd ever makes. The first dictation after installing (or rebuilding) takes a few minutes while macOS compiles the model for the Neural Engine; after that it is fast.
+On first launch, pick **Install Recommended WhisperKit Model** from the menu. It downloads Large v3 Turbo (about 1.6 GB) from `huggingface.co`, once. After downloading, Alowd prepares the model before enabling recording. Wait for **Speech model ready** in the menu bar; the first preparation after installing or rebuilding can take a few minutes while macOS compiles the model for the Neural Engine. Later preparations are generally much faster.
 
 ### Recommended setup
 
@@ -64,7 +66,11 @@ What the fast, cleaned-up experience needs beyond the install above:
    ```
 
    Not `qwen3:4b`: that one is a thinking model that never gets to the answer. Without Ollama, Alowd still removes "um"/"uh" with simple rules.
-4. **Mode:** "My voice casual" for everyday writing, "Prompt" when dictating to an AI agent (keeps paths and commands exact).
+4. **Mode:** "Casual" for everyday writing, "Prompt" when dictating to an AI agent. Per-app styles can switch to Professional in Mail or Prompt in your editor automatically.
+
+### Recovering a result
+
+Escape cancels recording or processing. If you change the focused app or readable text field before cleanup finishes, Alowd keeps the result and shows **Copy Result** and **Open History**. Error messages remain until dismissed. “Paste sent” means Alowd sent the paste shortcut; apps with unreadable fields cannot confirm that it appeared. If History cannot be saved, copy the result before quitting Alowd.
 
 Laptops dictate noticeably slower on battery with Low Power Mode on, which throttles the GPU and Neural Engine.
 
@@ -116,7 +122,7 @@ Wispr Flow is a genuinely good product and the inspiration for this one; it is a
 
 ## Contributing
 
-Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). The codebase is small and layered: `Sources/AlowdCore` holds all logic behind protocol seams with fakes in tests, and `Sources/AlowdApp` is SwiftUI plus the composition root. `swift test` runs 221 tests and should stay green. `docs/stt-benchmark.md` explains `AlowdBench`, which measures how long you wait after stopping.
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). The codebase is small and layered: `Sources/AlowdCore` holds all logic behind protocol seams with fakes in tests, and `Sources/AlowdApp` is SwiftUI plus the composition root. `swift test` runs the regression suite and should stay green. `docs/stt-benchmark.md` explains `AlowdBench`, which measures how long you wait after stopping.
 
 ## Credits
 

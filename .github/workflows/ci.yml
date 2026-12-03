@@ -7,7 +7,9 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-14
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
@@ -17,12 +19,23 @@ jobs:
           path: |
             .build
             ~/.swiftpm
-          key: ${{ runner.os }}-swiftpm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode26.6-swiftpm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swiftpm-
+            ${{ runner.os }}-${{ runner.arch }}-xcode26.6-swiftpm-
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
 
       - name: Build
         run: swift build
 
       - name: Test
         run: swift test
+
+      - name: Release build and package smoke check
+        run: |
+          Scripts/package-app.sh
+          plutil -lint dist/Alowd.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/Alowd.app

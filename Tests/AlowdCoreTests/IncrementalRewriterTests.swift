@@ -112,6 +112,38 @@ struct RewriteChunkerTests {
 }
 
 struct IncrementalRewriterTests {
+    @Test func deadlineDoesNotWaitForAnUncooperativeProcessor() async throws {
+        let processor = UncooperativeRewriteProcessor()
+        let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
+        let text = "Keep every word in this sentence."
+        let result = try await rewriter.rewrite(text, maximumWait: .milliseconds(30))
+        #expect(result == text)
+        #expect(!processor.completed)
+    }
+
+    @Test func slowRewriteHasOneBudgetForAllRemainingChunks() async throws {
+        let processor = RecordingProcessor(delay: 5)
+        let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
+        let text = "This first sentence is comfortably long enough to stand alone. And the second sentence also needs to be preserved in the result."
+        let start = ContinuousClock.now
+        let result = try await rewriter.rewrite(text, maximumWait: .milliseconds(30))
+        #expect(start.duration(to: .now) < .seconds(1))
+        #expect(result == text)
+        #expect(await rewriter.fallbackChunkCount == 2)
+    }
+
+    @Test func aCompletedPrefetchSurvivesAnExpiredDeadline() async throws {
+        let processor = RecordingProcessor()
+        let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
+        let text = "This first sentence is comfortably long enough to stand alone."
+        await rewriter.prefetch([text])
+        // Join the actor after the immediate processor has been scheduled.
+        for _ in 0..<100 where processor.completed.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        try await Task.sleep(for: .milliseconds(2))
+        #expect(try await rewriter.rewrite(text, maximumWait: .zero) == "[\(text)]")
+        #expect(await rewriter.fallbackChunkCount == 0)
+    }
+
     private let first = "This first sentence is comfortably long enough to stand alone."
     private let second = "And the second one is long enough to stand on its own too."
 
@@ -242,6 +274,20 @@ struct IncrementalRewriterTests {
 }
 
 /// Wraps each chunk in brackets so joins are visible, and records what it saw.
+private final class UncooperativeRewriteProcessor: PostProcessor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    var completed: Bool { lock.withLock { finished } }
+    func process(_ input: PostProcessingInput) async throws -> String {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                self.lock.withLock { self.finished = true }
+                continuation.resume(returning: "late rewrite")
+            }
+        }
+    }
+}
+
 final class RecordingProcessor: PostProcessor, @unchecked Sendable {
     private let lock = NSLock()
     private let delay: TimeInterval

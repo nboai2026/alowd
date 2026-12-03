@@ -68,7 +68,7 @@ struct AlowdApp: App {
                     model.startRecording()
                 }
             }
-            .disabled(model.isBusy || model.isStarting)
+            .disabled(model.isBusy || model.isStarting || model.isPreparingModel || !model.isModelReady)
 
             Button("Cancel Recording") {
                 model.cancelRecording()
@@ -79,6 +79,9 @@ struct AlowdApp: App {
                 model.undoLastInsertion()
             }
             .disabled(!model.canUndoLastInsertion)
+
+            Button("Copy Last Result") { model.copyLastResult() }
+                .disabled(model.recoveryText == nil)
 
             Divider()
             HistoryMenuItem()
@@ -135,6 +138,7 @@ final class DictationMenuModel: ObservableObject {
     @Published var modelStatusMessage = "Checking local WhisperKit model..."
     @Published var isModelReady = false
     @Published var isInstallingModel = false
+    @Published private(set) var isPreparingModel = false
     @Published var modelInstallProgress: Double?
 
     @Published private(set) var hotkeyMode: HotkeyMode = AppSettings.default.hotkeyMode
@@ -144,6 +148,8 @@ final class DictationMenuModel: ObservableObject {
     /// The rewrite config already sent to Ollama for warming, so repeated
     /// settings reloads do not re-request the same load. See warmOllamaIfNeeded.
     private var warmedOllamaConfig: OllamaConfig?
+    private var speechWarmTask: Task<Void, Never>?
+    private var speechWarmKey: LiveEngineCacheKey?
 
     /// Latest partial transcript while recording.
     @Published private(set) var livePartialTranscript = ""
@@ -153,6 +159,9 @@ final class DictationMenuModel: ObservableObject {
     @Published private(set) var overlayPhase: OverlayPhase = .hidden
     /// Mirrors AppSettings.showOverlay; the overlay never appears when false.
     @Published private(set) var showOverlay = AppSettings.default.showOverlay
+    @Published private(set) var processingLabel = "Finishing speech…"
+    @Published private(set) var activeModeName = "Casual"
+    @Published private(set) var recoveryText: String?
     /// Owns the floating pill panel; created once the model is fully set up.
     private var overlayController: OverlayController?
 
@@ -168,6 +177,7 @@ final class DictationMenuModel: ObservableObject {
     /// also exposes the pending-suggestions badge count for the menu.
     let autoLearn: AutoLearnController
     private var stopTask: Task<Void, Never>?
+    private var uiSession = 0
     /// Push-to-talk: the key came back up while the start Task was still
     /// running, so stop as soon as recording is actually live.
     private var pushToTalkStopRequested = false
@@ -198,7 +208,8 @@ final class DictationMenuModel: ObservableObject {
             recorder: recorder,
             profile: profileStore,
             history: historyStore,
-            pipelineFactory: Self.makePipeline(settings:)
+            pipelineFactory: Self.makePipeline(settings:),
+            destinationChecker: FocusedDictationDestination()
         )
         // A tap of the shortcut (easy to do in push-to-talk) should read as
         // "never mind", not as a failed transcription of a header-only WAV.
@@ -217,6 +228,9 @@ final class DictationMenuModel: ObservableObject {
             guard let self, self.isRecording else { return }
             self.livePartialTranscript = partial
             self.statusMessage = "… " + String(partial.suffix(80))
+        }
+        runner.onProcessingStageChanged = { [weak self] stage in
+            self?.processingLabel = stage.rawValue
         }
         loadProfile()
         pruneHistoryOnLaunch()
@@ -341,18 +355,30 @@ final class DictationMenuModel: ObservableObject {
     }
 
     func startRecording() {
+        guard isModelReady, !isPreparingModel else {
+            statusMessage = isPreparingModel
+                ? "Preparing the speech model. Try again when it is ready."
+                : "Install a speech model in Settings before recording."
+            overlayPhase = .error(statusMessage)
+            return
+        }
         // Synchronous MainActor guard: a second trigger while a start Task is
         // pending (or a session is active) must be ignored.
         guard !isRecording, !isBusy, !isStarting else { return }
+        uiSession += 1
+        let startingSession = uiSession
+        recoveryText = nil
         isStarting = true
         // A new dictation supersedes any pending post-insertion field re-read.
         autoLearn.cancelScheduledLearning()
 
         Task {
             defer {
-                isStarting = false
-                syncStateFromRunner()
-                if pushToTalkStopRequested {
+                if uiSession == startingSession {
+                    isStarting = false
+                    syncStateFromRunner()
+                }
+                if uiSession == startingSession, pushToTalkStopRequested {
                     pushToTalkStopRequested = false
                     if isRecording {
                         stopRecording()
@@ -365,19 +391,22 @@ final class DictationMenuModel: ObservableObject {
                 return
             }
 
-            guard await requestMicrophoneAccessIfNeeded() else {
+            let microphoneGranted = await requestMicrophoneAccessIfNeeded()
+            guard uiSession == startingSession else { return }
+            guard microphoneGranted else {
                 statusMessage = "Microphone permission is required before Alowd can record."
                 return
             }
 
             do {
                 _ = try runner.startRecording()
+                activeModeName = (runner.activeMode ?? selectedMode).displayName
                 statusMessage = "Recording..."
                 livePartialTranscript = ""
                 overlayPhase = .recording
                 startLevelMonitoring()
-                // Esc cancels only while the mic is hot; the hotkey is released
-                // again the moment the session ends so apps get Esc back.
+                // Escape stays registered through cleanup and is released when
+                // this session ends, so other apps get their key back.
                 try? hotkeyController.registerCancelHotkey()
             } catch DictationSessionRunnerError.sessionAlreadyActive {
                 // A session is already live; leave its state untouched.
@@ -395,14 +424,16 @@ final class DictationMenuModel: ObservableObject {
         isRecording = false
         isBusy = true
         stopLevelMonitoring()
-        statusMessage = "Transcribing..."
+        statusMessage = "Finishing speech…"
         overlayPhase = .transcribing
-        hotkeyController.unregisterCancelHotkey()
-        let mode = selectedMode
+        processingLabel = "Finishing speech…"
+        let stoppingSession = uiSession
 
         stopTask = Task {
             do {
-                let finalText = try await runner.stopDictation(selectedMode: mode)
+                let finalText = try await runner.stopDictation(selectedMode: nil)
+                guard uiSession == stoppingSession else { return }
+                recoveryText = finalText
                 // Show the decoded language when auto-detect chose it: a wrong
                 // guess makes Whisper translate, and seeing "en" after
                 // speaking French is the fastest way to notice.
@@ -410,8 +441,10 @@ final class DictationMenuModel: ObservableObject {
                     ? runner.lastDetectedLanguage.map { ", \($0)" } ?? ""
                     : ""
                 let timing = runner.lastTiming.map { " (\($0.summary)\(detected))" } ?? ""
-                statusMessage = "Inserted \(finalText.count) characters.\(timing)"
-                overlayPhase = .done(finalText)
+                statusMessage = "Paste sent: \(finalText.count) characters.\(timing)"
+                overlayPhase = runner.lastHistoryError == nil
+                    ? .done(finalText)
+                    : .error("Paste sent, but History could not be saved. Copy your result before quitting.")
                 canUndoLastInsertion = !finalText.isEmpty
                 NotificationCenter.default.post(name: .alowdHistoryChanged, object: nil)
                 // Wispr-style auto-learning: re-read the target field shortly
@@ -420,24 +453,32 @@ final class DictationMenuModel: ObservableObject {
                     autoLearn.scheduleLearning(insertedText: finalText)
                 }
             } catch is CancellationError {
+                guard uiSession == stoppingSession else { return }
                 statusMessage = "Dictation cancelled."
                 overlayPhase = .cancelled
             } catch DictationSessionRunnerError.recordingTooShort {
+                guard uiSession == stoppingSession else { return }
                 statusMessage = hotkeyMode == .pushToTalk
                     ? "Too short — hold \(selectedShortcut.displayName) while you speak."
                     : "Too short — press \(selectedShortcut.displayName) again to stop when you finish speaking."
                 overlayPhase = .cancelled
             } catch let error as TextInserterError {
-                // Secure input: the transcript was deliberately kept off the
-                // shared pasteboard; it is safe in History instead.
-                let recovery = error == .secureInputActive
-                    ? "The transcript is saved in History."
-                    : "The text is on the clipboard for 60 seconds — press Cmd+V to paste it."
+                guard uiSession == stoppingSession else { return }
+                recoveryText = runner.lastCompletedResult?.finalText
+                let recovery = runner.lastHistoryError == nil
+                    ? "Your result is in History. Use Copy Result to paste it yourself."
+                    : "History could not be saved. Use Copy Result before quitting."
                 statusMessage = "\(error.localizedDescription) \(recovery)"
-                overlayPhase = .error("\(error.localizedDescription) \(recovery)")
-                // The transcript was recorded before the insertion attempt.
+                let title: String = switch error {
+                case .destinationChanged: "The destination changed. Your text was kept."
+                case .accessibilityNotGranted: "Allow Accessibility in System Settings before pasting."
+                case .secureInputActive: "Secure input blocked the paste. Your text was kept."
+                case .pasteEventCreationFailed: "The paste could not be sent. Your text was kept."
+                }
+                overlayPhase = .error("\(title) \(recovery)")
                 NotificationCenter.default.post(name: .alowdHistoryChanged, object: nil)
             } catch {
+                guard uiSession == stoppingSession else { return }
                 if Task.isCancelled {
                     statusMessage = "Recording cancelled."
                     overlayPhase = .cancelled
@@ -446,12 +487,16 @@ final class DictationMenuModel: ObservableObject {
                     overlayPhase = .error("Dictation failed: \(error.localizedDescription)")
                 }
             }
+            guard uiSession == stoppingSession else { return }
+            hotkeyController.unregisterCancelHotkey()
             stopTask = nil
             syncStateFromRunner()
         }
     }
 
     func cancelRecording() {
+        uiSession += 1
+        isStarting = false
         stopTask?.cancel()
         stopTask = nil
         pushToTalkStopRequested = false
@@ -465,6 +510,15 @@ final class DictationMenuModel: ObservableObject {
             overlayPhase = .cancelled
         }
     }
+
+    func copyLastResult() {
+        guard let recoveryText else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(recoveryText, forType: .string)
+        statusMessage = "Result copied. Paste it wherever you need it."
+    }
+
+    func dismissOverlay() { overlayPhase = .hidden }
 
     /// Posts one Cmd+Z into the frontmost app. See UndoKeystrokeSender for why
     /// this beats synthesizing backward deletes.
@@ -486,6 +540,42 @@ final class DictationMenuModel: ObservableObject {
         )
         isModelReady = status.isReady
         modelStatusMessage = status.message
+        if status.isReady {
+            prepareSpeechModelIfNeeded()
+        } else {
+            speechWarmTask?.cancel()
+            speechWarmKey = nil
+            isPreparingModel = false
+        }
+    }
+
+    private func prepareSpeechModelIfNeeded() {
+        guard let settings = try? profileStore.loadSettings() else { return }
+        let key = LiveEngineCacheKey(profileDirectory: settings.profileDirectory, language: settings.language,
+            translateToEnglish: settings.translateToEnglish, modelVariant: settings.modelVariant)
+        if speechWarmKey == key {
+            if isPreparingModel { modelStatusMessage = "Installed · preparing speech model…" }
+            return
+        }
+        speechWarmTask?.cancel()
+        speechWarmKey = key
+        isPreparingModel = true
+        modelStatusMessage = "Installed · preparing speech model…"
+        speechWarmTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await runner.prepareLiveSampleTranscriber()
+                guard !Task.isCancelled else { return }
+                isPreparingModel = false
+                modelStatusMessage = "Speech model ready."
+            } catch {
+                guard !Task.isCancelled else { return }
+                isPreparingModel = false
+                speechWarmKey = nil
+                isModelReady = false
+                modelStatusMessage = "Could not prepare speech model: \(error.localizedDescription)"
+            }
+        }
     }
 
     func installRecommendedModel() {
@@ -734,20 +824,5 @@ private struct AlowdAppError: LocalizedError {
 
     init(_ message: String) {
         self.errorDescription = message
-    }
-}
-
-private extension WritingMode {
-    var displayName: String {
-        switch self {
-        case .raw:
-            "Raw"
-        case .myVoiceCasual:
-            "My voice casual"
-        case .myVoicePro:
-            "My voice pro"
-        case .prompt:
-            "Prompt"
-        }
     }
 }

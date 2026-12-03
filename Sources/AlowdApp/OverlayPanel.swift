@@ -20,9 +20,9 @@ enum OverlayPhase: Equatable {
     /// Terminal phases linger ~1.5s and then the panel hides itself.
     var isTerminal: Bool {
         switch self {
-        case .done, .cancelled, .error:
+        case .done, .cancelled:
             true
-        case .hidden, .recording, .transcribing:
+        case .hidden, .recording, .transcribing, .error:
             false
         }
     }
@@ -42,7 +42,7 @@ final class OverlayController {
 
     /// How long terminal states (inserted snippet, cancel, error) stay visible.
     static let terminalLingerSeconds: TimeInterval = 1.5
-    private static let panelSize = NSSize(width: 440, height: 104)
+    private static let panelSize = NSSize(width: 440, height: 180)
     /// Distance from the bottom of the visible screen area to the panel.
     private static let bottomMargin: CGFloat = 72
 
@@ -106,9 +106,13 @@ final class OverlayController {
             hideTask?.cancel()
             hideTask = nil
             show()
-        case .done, .cancelled, .error:
+        case .done, .cancelled:
             show()
             scheduleHide()
+        case .error:
+            hideTask?.cancel()
+            hideTask = nil
+            show()
         }
     }
 
@@ -152,6 +156,7 @@ final class OverlayController {
 
 /// The pill content. Everything except the cancel button is click-inert.
 struct OverlayView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: DictationMenuModel
 
     var body: some View {
@@ -165,10 +170,31 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var pill: some View {
-        HStack(spacing: 12) {
-            content
-            if showsCancelButton {
-                cancelButton
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                content
+                if showsCancelButton { cancelButton }
+                if case .error = model.overlayPhase {
+                    Button { model.dismissOverlay() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.8))
+                    .accessibilityLabel("Dismiss message")
+                }
+            }
+            if case .error = model.overlayPhase {
+                HStack(spacing: 16) {
+                    if model.recoveryText != nil {
+                        Button("Copy Result") { model.copyLastResult() }
+                    }
+                    Button("Open History") {
+                        openWindow(id: HistoryWindowID.value)
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
+                .font(.callout)
+                .tint(.white)
             }
         }
         .padding(.horizontal, 16)
@@ -201,6 +227,7 @@ struct OverlayView: View {
         }
         .buttonStyle(.plain)
         .help("Cancel dictation (Esc)")
+        .accessibilityLabel("Cancel dictation")
     }
 
     @ViewBuilder
@@ -237,7 +264,7 @@ struct OverlayView: View {
                         .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(recordingHint)
+                Text("\(model.activeModeName) · \(recordingHint)")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.45))
             }
@@ -257,7 +284,7 @@ struct OverlayView: View {
                 .controlSize(.small)
                 .tint(.white)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Transcribing…")
+                Text(model.processingLabel)
                     .font(.callout)
                     .foregroundStyle(.white)
                 if !model.livePartialTranscript.isEmpty {
@@ -276,7 +303,7 @@ struct OverlayView: View {
         statusRow(
             icon: "checkmark.circle.fill",
             tint: .green,
-            text: text.isEmpty ? "Nothing to insert" : String(text.prefix(120))
+            text: text.isEmpty ? "Nothing to insert" : "Paste sent · " + String(text.prefix(100))
         )
     }
 
@@ -287,7 +314,7 @@ struct OverlayView: View {
             Text(text)
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(2)
+                .lineLimit(4)
         }
         .allowsHitTesting(false)
     }

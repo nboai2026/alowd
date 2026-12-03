@@ -1,5 +1,7 @@
 # Roadmap
 
+Current status (3 December 2026): the historical plan below predates features already present in the app. The [current audit](app-audit-2026-12-03.md) and [0.3.0 upgrade notes](upgrade-notes-2026-12-03.md) track implemented work and remaining experiments. History, dictionary learning, live transcription, model selection, push-to-talk, settings, overlay, and basic app writing profiles are implemented.
+
 Local, private, menu-bar dictation for macOS (WhisperKit STT, optional localhost Ollama rewrite, clipboard-based insertion). This roadmap follows a July 2026 internal audit and the original design spec.
 
 ## v1.1 (this release)

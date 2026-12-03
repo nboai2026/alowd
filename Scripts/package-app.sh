@@ -6,10 +6,16 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 APP_DIR="$DIST_DIR/Alowd.app"
-VERSION="0.2.0"
+VERSION="0.3.0"
+SOURCE_REVISION="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+if [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- Sources Package.swift Package.resolved Scripts/package-app.sh)" ]]; then
+    SOURCE_REVISION="$SOURCE_REVISION-dirty"
+fi
 
-echo "==> Building release binary"
-swift build -c release --package-path "$REPO_ROOT"
+if [[ "${ALOWD_SKIP_BUILD:-0}" != "1" ]]; then
+    echo "==> Building release binary"
+    swift build -c release --package-path "$REPO_ROOT"
+fi
 
 BIN_PATH="$(swift build -c release --package-path "$REPO_ROOT" --show-bin-path)/AlowdApp"
 if [[ ! -x "$BIN_PATH" ]]; then
@@ -43,6 +49,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
     <string>$VERSION</string>
+    <key>AlowdSourceRevision</key>
+    <string>$SOURCE_REVISION</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
