@@ -35,6 +35,9 @@ jobs:
       - name: Test
         run: swift test
 
+      - name: Benchmark scoring tests
+        run: python3 -m unittest discover -s Experiments/EngineComparison -p 'test_*.py'
+
       - name: Release build and package smoke check
         run: |
           Scripts/package-app.sh

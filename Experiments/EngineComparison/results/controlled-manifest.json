@@ -1,0 +1,190 @@
+[
+  {
+    "id": "jfk",
+    "language": "en",
+    "file": "jfk.wav",
+    "kind": "public-human",
+    "reference": "And so my fellow Americans ask not what your country can do for you ask what you can do for your country.",
+    "required_terms": [
+      "not",
+      "country"
+    ],
+    "source": "argmax-oss-swift 0.18.0 public JFK fixture",
+    "sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"
+  },
+  {
+    "id": "short-en",
+    "language": "en",
+    "file": "short-en.wav",
+    "reference": "What changed?",
+    "required_terms": [
+      "changed"
+    ],
+    "kind": "synthetic",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "sha256": "3d2b8b8ca8d21c88f33d3bdc88fd3c5a565c179b1ae38f3d47ceea280bd71f72"
+  },
+  {
+    "id": "literal-en",
+    "language": "en",
+    "file": "literal-en.wav",
+    "reference": "I like this design. Please send the blue version to Pierre tomorrow.",
+    "required_terms": [
+      "like",
+      "blue",
+      "Pierre"
+    ],
+    "kind": "synthetic",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "sha256": "33ace1da36055765728fed5b6091acbc772dc5641fc3ab1d74b77c4275360160"
+  },
+  {
+    "id": "values-en",
+    "language": "en",
+    "file": "values-en.wav",
+    "reference": "Send 50 dollars to Maria on Wednesday. Do not change the invoice amount.",
+    "required_terms": [
+      "50",
+      "Maria",
+      "Wednesday",
+      "not"
+    ],
+    "kind": "synthetic",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "sha256": "025b5381d88015dffe210ba08711af422720e0fa86a1ad01d9352a6f7caf28cc"
+  },
+  {
+    "id": "repair-en",
+    "language": "en",
+    "file": "repair-en.wav",
+    "reference": "The meeting is on Thursday, sorry, Wednesday. Send the agenda to Pierre.",
+    "required_terms": [
+      "Thursday",
+      "Wednesday",
+      "Pierre"
+    ],
+    "kind": "synthetic",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "sha256": "4af8963abd3a054567131592f00e759d3731d48e48021e990a1ac4a770c76c9f"
+  },
+  {
+    "id": "technical-en",
+    "language": "en",
+    "file": "technical-en.wav",
+    "reference": "Open the WidgetCore project and run swift test. Keep invoiceId unchanged.",
+    "required_terms": [
+      "WidgetCore",
+      "swift test",
+      "invoiceId"
+    ],
+    "kind": "synthetic",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "sha256": "3af199fb2b2365515df8fa98f4ff9af5acba7c555e654fe654143bbf759d2d86"
+  },
+  {
+    "id": "long-en",
+    "language": "en",
+    "file": "long-en.wav",
+    "reference": "The design team has completed the first review, and the comments are ready for discussion. Please keep the budget, delivery schedule, and open questions together so the client can read every detail. The testing notes explain which devices were checked and which cases need another look. We should leave enough time for questions and keep the original examples in the document. The support team needs a copy of the agenda before they can confirm who will join the call. I do not know if we can record a video, but maybe audio first would help everyone prepare. After the meeting, send the updated plan to the whole team and confirm the next steps. Keep the existing deadline until the client approves a different date.",
+    "required_terms": [
+      "budget",
+      "delivery schedule",
+      "open questions",
+      "not",
+      "client"
+    ],
+    "kind": "synthetic",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "sha256": "2fc3b231ddcfb89a6dba0002c8a1dccaaa373b823188a708b6295cfd12aa5c29"
+  },
+  {
+    "id": "french",
+    "language": "fr",
+    "file": "french.wav",
+    "reference": "Veuillez envoyer 50 euros à Pierre demain. Ne publiez pas le document avant mercredi.",
+    "required_terms": [
+      "50",
+      "Pierre",
+      "pas",
+      "mercredi"
+    ],
+    "kind": "synthetic",
+    "voice": "Thomas",
+    "voice_locale": "fr_FR",
+    "rate": 165,
+    "sha256": "1be58c05f87b357617e4448cf92be6f942ce6d521b7b96a1305b748b3aee8c07"
+  },
+  {
+    "id": "portuguese",
+    "language": "pt",
+    "file": "portuguese.wav",
+    "reference": "Envie 50 euros para Maria amanhã. Não publique o documento antes de quarta-feira.",
+    "required_terms": [
+      "50",
+      "Maria",
+      "não",
+      "quarta-feira"
+    ],
+    "kind": "synthetic",
+    "voice": "Joana",
+    "voice_locale": "pt_PT",
+    "rate": 165,
+    "sha256": "5036fc90649d6542911bf8599d0b8bc049911b5e3408994033257ed94a207417"
+  },
+  {
+    "id": "quiet-en",
+    "language": "en",
+    "file": "quiet-en.wav",
+    "reference": "I like this design. Please send the blue version to Pierre tomorrow.",
+    "required_terms": [
+      "like",
+      "blue",
+      "Pierre"
+    ],
+    "kind": "synthetic-derived",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "gain": 0.05,
+    "sha256": "e2870eed5b91ca9ef67561d0e91c2b916cb0e9fef5f9bf02d7c7d49ab897e985"
+  },
+  {
+    "id": "noise-en",
+    "language": "en",
+    "file": "noise-en.wav",
+    "reference": "I like this design. Please send the blue version to Pierre tomorrow.",
+    "required_terms": [
+      "like",
+      "blue",
+      "Pierre"
+    ],
+    "kind": "synthetic-derived",
+    "voice": "Samantha",
+    "voice_locale": "en_US",
+    "rate": 165,
+    "snr_db": 10,
+    "seed": 20261203,
+    "sha256": "e3e286ee6a102d06eda7e2a06a15029531e006fb49973fe617a66b3a61cfd428"
+  },
+  {
+    "id": "silence",
+    "language": "en",
+    "file": "silence.wav",
+    "reference": "",
+    "required_terms": [],
+    "kind": "silence",
+    "sha256": "20eaebffe1816e0ffa6f7f854f5ef4ea80d5349faaf0ce1fec1b713e7fde58fa"
+  }
+]
