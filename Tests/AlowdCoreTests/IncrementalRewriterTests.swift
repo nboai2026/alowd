@@ -114,6 +114,7 @@ struct RewriteChunkerTests {
 struct IncrementalRewriterTests {
     @Test func deadlineDoesNotWaitForAnUncooperativeProcessor() async throws {
         let processor = UncooperativeRewriteProcessor()
+        defer { processor.release() }
         let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
         let text = "Keep every word in this sentence."
         let result = try await rewriter.rewrite(text, maximumWait: .milliseconds(30))
@@ -122,12 +123,12 @@ struct IncrementalRewriterTests {
     }
 
     @Test func slowRewriteHasOneBudgetForAllRemainingChunks() async throws {
-        let processor = RecordingProcessor(delay: 5)
+        let processor = UncooperativeRewriteProcessor()
+        defer { processor.release() }
         let rewriter = IncrementalRewriter(processor: processor, mode: .myVoiceCasual, dictionary: [], snippets: [], language: "en")
         let text = "This first sentence is comfortably long enough to stand alone. And the second sentence also needs to be preserved in the result."
-        let start = ContinuousClock.now
         let result = try await rewriter.rewrite(text, maximumWait: .milliseconds(30))
-        #expect(start.duration(to: .now) < .seconds(1))
+        // Assert the deadline outcome, not scheduler speed on a busy runner.
         #expect(result == text)
         #expect(await rewriter.fallbackChunkCount == 2)
     }
@@ -277,14 +278,27 @@ struct IncrementalRewriterTests {
 private final class UncooperativeRewriteProcessor: PostProcessor, @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
+    private var continuation: CheckedContinuation<String, Never>?
     var completed: Bool { lock.withLock { finished } }
     func process(_ input: PostProcessingInput) async throws -> String {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                self.lock.withLock { self.finished = true }
-                continuation.resume(returning: "late rewrite")
+            let alreadyReleased = lock.withLock {
+                if finished { return true }
+                self.continuation = continuation
+                return false
             }
+            if alreadyReleased { continuation.resume(returning: "late rewrite") }
         }
+    }
+
+    func release() {
+        let pending = lock.withLock {
+            finished = true
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        pending?.resume(returning: "late rewrite")
     }
 }
 
