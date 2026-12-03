@@ -1,0 +1,62 @@
+{
+  "date": "2026-12-03",
+  "production_base": "6929e975b19593bba712bc201825a87a5e90a01b",
+  "whisperkit_version": "0.18.0",
+  "fluidaudio_version": "0.18.5",
+  "parakeet_model": "FluidInference/parakeet-ultra-coreml",
+  "whisper_model": "openai_whisper-large-v3-v20240930_turbo",
+  "language_policy": "auto",
+  "power_source": "AC power",
+  "executable_sha256": "5d028abf0caef9e14d810db4b8488d49cda9e8936339f2dc480a13af79561b37",
+  "package_resolved_sha256": "7a965c6da695531cda8ef36f112cdeeaf0dbaa918737f88650d1f35b76e84f38",
+  "initialization": [
+    {
+      "download_allowed": false,
+      "engine": "whisper",
+      "kind": "setup",
+      "language_policy": "auto",
+      "measurement": "batch file-to-text; no cleanup, live replay, paste, or history",
+      "os": "Version 26.6.2 (Build 25G83)",
+      "physical_memory_bytes": 68719476736,
+      "processor_count": 18,
+      "setup_seconds": 94.561192667,
+      "corpus": "controlled"
+    },
+    {
+      "download_allowed": true,
+      "engine": "parakeet-ultra",
+      "kind": "setup",
+      "language_policy": "auto",
+      "measurement": "batch file-to-text; no cleanup, live replay, paste, or history",
+      "os": "Version 26.6.2 (Build 25G83)",
+      "physical_memory_bytes": 68719476736,
+      "processor_count": 18,
+      "setup_seconds": 195.467741417,
+      "corpus": "controlled"
+    },
+    {
+      "download_allowed": false,
+      "engine": "whisper",
+      "kind": "setup",
+      "language_policy": "auto",
+      "measurement": "batch file-to-text; no cleanup, live replay, paste, or history",
+      "os": "Version 26.6.2 (Build 25G83)",
+      "physical_memory_bytes": 68719476736,
+      "processor_count": 18,
+      "setup_seconds": 0.74359875,
+      "corpus": "human"
+    },
+    {
+      "download_allowed": false,
+      "engine": "parakeet-ultra",
+      "kind": "setup",
+      "language_policy": "auto",
+      "measurement": "batch file-to-text; no cleanup, live replay, paste, or history",
+      "os": "Version 26.6.2 (Build 25G83)",
+      "physical_memory_bytes": 68719476736,
+      "processor_count": 18,
+      "setup_seconds": 0.179077583,
+      "corpus": "human"
+    }
+  ]
+}
